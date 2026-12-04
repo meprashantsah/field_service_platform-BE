@@ -16,6 +16,8 @@ final class JobSpecs {
   static final String READ = "installation:read";
   static final String READ_ASSIGNED = "installation:read-assigned";
   static final String MANAGE = "installation:manage";
+  static final String COMPLETE = "installation:complete";
+  static final String REVIEW = "installation:review";
 
   private JobSpecs() {}
 

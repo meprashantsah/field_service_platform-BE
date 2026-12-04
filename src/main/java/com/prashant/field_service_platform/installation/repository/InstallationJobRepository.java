@@ -2,14 +2,17 @@ package com.prashant.field_service_platform.installation.repository;
 
 import com.prashant.field_service_platform.installation.domain.InstallationJob;
 import com.prashant.field_service_platform.installation.domain.JobStatus;
+import jakarta.persistence.LockModeType;
 import java.time.Instant;
 import java.util.Collection;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
@@ -18,6 +21,15 @@ import org.springframework.data.repository.query.Param;
  */
 public interface InstallationJobRepository
     extends JpaRepository<InstallationJob, UUID>, JpaSpecificationExecutor<InstallationJob> {
+
+  /** The job's branch, read without loading the job (so a later lock reads fresh state). */
+  @Query("select j.branchId from InstallationJob j where j.id = :jobId")
+  Optional<UUID> findBranchId(@Param("jobId") UUID jobId);
+
+  /** Takes the row lock: completions and decisions on one job line up behind each other. */
+  @Lock(LockModeType.PESSIMISTIC_WRITE)
+  @Query("select j from InstallationJob j where j.id = :jobId")
+  Optional<InstallationJob> lockById(@Param("jobId") UUID jobId);
 
   @Query(
       value = "SELECT 'JOB-' || lpad(nextval('installation_job_number_seq')::text, 8, '0')",

@@ -20,10 +20,10 @@ import org.springframework.web.filter.OncePerRequestFilter;
  */
 @Component
 @Order(Ordered.HIGHEST_PRECEDENCE)
-class TraceIdFilter extends OncePerRequestFilter {
+public class TraceIdFilter extends OncePerRequestFilter {
 
   static final String HEADER = "X-Request-Id";
-  static final String MDC_KEY = "traceId";
+  public static final String MDC_KEY = "traceId";
 
   // Only accept simple ids so a caller cannot inject odd characters into our logs.
   private static final Pattern SAFE_ID = Pattern.compile("[A-Za-z0-9._-]{8,64}");

@@ -51,8 +51,7 @@ class InstallationApiTest extends AbstractPostgresIntegrationTest {
 
   @BeforeEach
   void cleanJobs() {
-    jdbc.sql("DELETE FROM installation_job_assignment").update();
-    jdbc.sql("DELETE FROM installation_job").update();
+    deleteAllJobs();
   }
 
   @AfterEach

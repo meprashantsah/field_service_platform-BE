@@ -23,6 +23,12 @@ app:
     jwt-secret: ${JWT_SECRET}
   dev-seed:
     enabled: ${DEV_SEED_ENABLED:false}
+  storage:
+    endpoint: ${STORAGE_ENDPOINT:http://localhost:9000}
+    public-endpoint: ${STORAGE_PUBLIC_ENDPOINT:}
+    bucket: ${STORAGE_BUCKET:field-service-evidence}
+    access-key: ${STORAGE_ACCESS_KEY:}
+    secret-key: ${STORAGE_SECRET_KEY:}
 
 logging:
   pattern:

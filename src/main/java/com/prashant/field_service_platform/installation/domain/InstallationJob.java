@@ -159,6 +159,38 @@ public class InstallationJob {
     updatedAt = now;
   }
 
+  /**
+   * Why a completion from this engineer, based on the version they saw, cannot be applied now; null
+   * when it can. This is the strict rule: any change since their version needs the office to look.
+   */
+  public @Nullable ConflictReason completionBlocker(UUID engineerId, long baseVersion) {
+    if (status == JobStatus.COMPLETED) {
+      return ConflictReason.JOB_ALREADY_COMPLETED;
+    }
+    if (status == JobStatus.CANCELLED) {
+      return ConflictReason.JOB_CANCELLED;
+    }
+    if (!engineerId.equals(assignedEngineerId)) {
+      return ConflictReason.JOB_REASSIGNED;
+    }
+    if (version != baseVersion) {
+      return ConflictReason.JOB_CHANGED;
+    }
+    return null;
+  }
+
+  /** The office may approve a parked completion only while the job can still be completed. */
+  public boolean canBeCompleted() {
+    return status.canMoveTo(JobStatus.COMPLETED);
+  }
+
+  public void complete(Instant now) {
+    status.requireMoveTo(JobStatus.COMPLETED);
+    status = JobStatus.COMPLETED;
+    completedAt = now;
+    updatedAt = now;
+  }
+
   private static void requireValidWindow(@Nullable Instant start, @Nullable Instant end) {
     if (start == null || end == null || !end.isAfter(start)) {
       throw new BusinessRuleViolation(

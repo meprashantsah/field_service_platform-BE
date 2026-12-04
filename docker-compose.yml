@@ -19,17 +19,36 @@ services:
       retries: 10
     restart: unless-stopped
 
+  # S3-compatible store for evidence photos. Browsers upload to it with signed URLs.
+  storage:
+    image: rustfs/rustfs:1.0.7
+    environment:
+      RUSTFS_ACCESS_KEY: ${STORAGE_ACCESS_KEY:?set STORAGE_ACCESS_KEY in .env}
+      RUSTFS_SECRET_KEY: ${STORAGE_SECRET_KEY:?set STORAGE_SECRET_KEY in .env}
+    ports:
+      - "${STORAGE_PORT:-9000}:9000"
+    volumes:
+      - storage-data:/data
+    restart: unless-stopped
+
   app:
     build: .
     depends_on:
       postgres:
         condition: service_healthy
+      storage:
+        condition: service_started
     environment:
       # Inside the compose network the database is reached by service name, not localhost.
       DB_URL: jdbc:postgresql://postgres:5432/${DB_NAME}
       DB_USER: ${DB_USER}
       DB_PASSWORD: ${DB_PASSWORD}
       JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env}
+      STORAGE_ENDPOINT: http://storage:9000
+      # What browsers use in signed URLs, so it must be reachable from the browser.
+      STORAGE_PUBLIC_ENDPOINT: ${STORAGE_PUBLIC_ENDPOINT:-http://localhost:9000}
+      STORAGE_ACCESS_KEY: ${STORAGE_ACCESS_KEY}
+      STORAGE_SECRET_KEY: ${STORAGE_SECRET_KEY}
       DEV_SEED_ENABLED: ${DEV_SEED_ENABLED:-false}
       SERVER_PORT: 8080
       LOGGING_STRUCTURED_FORMAT_CONSOLE: ecs
@@ -39,3 +58,4 @@ services:
 
 volumes:
   postgres-data:
+  storage-data:

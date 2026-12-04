@@ -24,7 +24,7 @@ Backend for a multi-branch company that sells subscription services (e.g. broadb
 
 - **Architecture:** modular monolith — one Spring Boot deployable, one PostgreSQL database, strict module boundaries (`identity`, `branch`, `customer`, `catalog`, `subscription`, `installation`, `billing`, `support`, `notification`, `audit`, plus a tiny `shared` kernel) enforced by Spring Modulith + ArchUnit. Modules talk through facades and domain events; each owns its tables and migrations. A transactional outbox prepares the later move to RabbitMQ.
 - **Core workflow:** register customer → create service on an immutable plan version → installation job → engineer completes (online or offline) → payment recorded and allocated → **activation gate** (installation + payment, or an approved, audited override) → service `ACTIVE`.
-- **Stack (decided):** Java 25, Spring Boot 4.2, Gradle (Groovy), Lombok, PostgreSQL 16+, Flyway, JWT, S3-compatible storage (MinIO), Testcontainers.
+- **Stack (decided):** Java 25, Spring Boot 4.2, Gradle (Groovy), Lombok, PostgreSQL 16+, Flyway, JWT, S3-compatible object storage (RustFS locally), Testcontainers.
 - **Implementation target (Option B only):** installation completion with offline sync, conflict handling and evidence upload, on top of login, branch scoping, audit and idempotency. Billing, activation, plans, support and RabbitMQ are **designed but not built**; the payment-callback and activation-gate designs are documented and reflected in the schema.
 
 ### Implemented vs designed
@@ -36,7 +36,7 @@ Backend for a multi-branch company that sells subscription services (e.g. broadb
 | Customers / services | Seeded data with read-only lookups; CRUD is design only |
 | Plans, activation gate and overrides, billing, payment callbacks, support, RabbitMQ | **Design only** (docs, diagrams, OpenAPI, SQL schema) |
 
-All migrations `V1`–`V10` are applied (`V10` is the job status guard trigger), so the whole schema exists; unbuilt tables are unused. Update this table as phases are completed.
+All migrations `V1`–`V11` are applied (`V10` is the job status guard trigger, `V11` adds the request fingerprint to completion submissions), so the whole schema exists; unbuilt tables are unused. Update this table as phases are completed.
 
 ## Main assumptions
 (complete list: [01 §1](docs/01-solution-design.md) and the assumption log in `development-phase/00-requirements-and-decisions.md`)
@@ -69,10 +69,12 @@ Q1 payment rule for activation [full first invoice paid] · Q2 override rules [t
 Copy `.env.example` to `.env` first and set `JWT_SECRET` (at least 32 random characters). `DEV_SEED_ENABLED=true` loads the demo data below on startup (safe to repeat; it skips if the data exists).
 
 ```powershell
-docker compose up -d      # PostgreSQL + app
+docker compose up -d      # PostgreSQL + RustFS (evidence storage) + app
 ./gradlew bootRun         # run locally (IntelliJ: add the .env values to the run configuration)
 ./gradlew clean build     # compile, lint, tests (Docker required for Testcontainers)
 ```
+
+Evidence files go to an S3-compatible store (RustFS in `docker-compose.yml`, port 9000). Set `STORAGE_ACCESS_KEY` and `STORAGE_SECRET_KEY` in `.env`: the app will not start without them, and the storage container uses the same pair. `STORAGE_PUBLIC_ENDPOINT` is the address the *browser* uses for signed upload links (default `http://localhost:9000`); `STORAGE_ENDPOINT` is the one the app uses.
 
 ### Demo accounts
 Every account uses the password `Demo@1234` (local demo data only).
@@ -105,5 +107,5 @@ backend/
 ├── README.md                     this file
 ├── development-phase/            phases, decisions, open questions, assumption log
 ├── docs/                         design docs 01–07, api/openapi.yaml, diagrams/ (+ exports/)
-└── src/main/resources/db/migration/   Flyway migrations V1–V10 (one per module, dependency order, then guards)
+└── src/main/resources/db/migration/   Flyway migrations V1–V11 (one per module, dependency order, then guards and fixes)
 ```

@@ -20,6 +20,16 @@
         "Set-Location 'D:\\personal gitHub\\subscription and field-service platform\\frontend'; & 'C:\\nvm4w\\nodejs\\node.exe' node_modules\\vite\\bin\\vite.js --port 3000 --strictPort"
       ],
       "port": 3000
+    },
+    {
+      "name": "frontend-preview",
+      "runtimeExecutable": "powershell",
+      "runtimeArgs": [
+        "-NoProfile",
+        "-Command",
+        "Set-Location 'D:\\personal gitHub\\subscription and field-service platform\\frontend'; & 'C:\\nvm4w\\nodejs\\node.exe' node_modules\\vite\\bin\\vite.js preview --port 4173 --strictPort"
+      ],
+      "port": 4173
     }
   ]
 }

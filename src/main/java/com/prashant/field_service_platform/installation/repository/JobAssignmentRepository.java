@@ -9,4 +9,7 @@ public interface JobAssignmentRepository extends JpaRepository<JobAssignment, UU
 
   /** At most one exists per job (partial unique index). */
   Optional<JobAssignment> findByJobIdAndUnassignedAtIsNull(UUID jobId);
+
+  /** True if the engineer holds this job or ever did (a job taken away still answers to them). */
+  boolean existsByJobIdAndEngineerId(UUID jobId, UUID engineerId);
 }

@@ -1,13 +1,6 @@
 package com.prashant.field_service_platform.shared.web;
 
-import com.prashant.field_service_platform.shared.error.AccountLockedException;
 import com.prashant.field_service_platform.shared.error.ApplicationException;
-import com.prashant.field_service_platform.shared.error.BusinessRuleViolation;
-import com.prashant.field_service_platform.shared.error.ConflictException;
-import com.prashant.field_service_platform.shared.error.ForbiddenException;
-import com.prashant.field_service_platform.shared.error.InvalidRequestException;
-import com.prashant.field_service_platform.shared.error.NotFoundException;
-import com.prashant.field_service_platform.shared.error.UnauthenticatedException;
 import jakarta.validation.ConstraintViolationException;
 import java.util.List;
 import lombok.extern.slf4j.Slf4j;
@@ -48,16 +41,7 @@ class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
 
   @ExceptionHandler(ApplicationException.class)
   ResponseEntity<Object> handleApplication(ApplicationException ex, WebRequest request) {
-    HttpStatus status =
-        switch (ex) {
-          case NotFoundException _ -> HttpStatus.NOT_FOUND;
-          case ConflictException _ -> HttpStatus.CONFLICT;
-          case BusinessRuleViolation _ -> HttpStatus.UNPROCESSABLE_CONTENT;
-          case ForbiddenException _ -> HttpStatus.FORBIDDEN;
-          case UnauthenticatedException _ -> HttpStatus.UNAUTHORIZED;
-          case AccountLockedException _ -> HttpStatus.LOCKED;
-          case InvalidRequestException _ -> HttpStatus.BAD_REQUEST;
-        };
+    HttpStatus status = Problems.statusOf(ex);
     log.info("Request rejected: {} ({})", ex.getCode(), status.value());
     return problem(status, ex.getCode(), ex.getMessage(), List.of(), request);
   }

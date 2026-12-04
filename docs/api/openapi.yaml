@@ -617,7 +617,7 @@ paths:
         '201':
           description: Created (SCHEDULED)
           headers:
-            Location: { schema: { type: string }, description: /api/v1/installation-jobs/{id} }
+            Location: { schema: { type: string }, description: "/api/v1/installation-jobs/{id}" }
             ETag: { schema: { type: string, example: '"0"' } }
           content:
             application/json:
@@ -905,10 +905,13 @@ paths:
     post:
       tags: [Installation]
       operationId: createEvidenceSlot
-      summary: Register an evidence file and get a pre-signed upload URL (idempotent per `clientFileId`)
+      summary: Register an evidence file and get a signed upload URL (idempotent per `clientFileId`; permission `installation:complete`)
       description: |
-        The file itself is uploaded straight to object storage with the returned URL (`PUT`). Calling this again with the same
-        `clientFileId` returns the same slot, so an offline retry never creates a duplicate.
+        Only an engineer who holds the job, or held it, may register files for it. The file itself is then uploaded straight
+        to object storage with `PUT` to `uploadUrl`, sending the `uploadHeaders` (the `Content-Type` is part of the signature).
+        Calling this again with the same `clientFileId` and the same description returns the same slot with a fresh link,
+        so an offline retry never makes a duplicate; the same id with a different description is `409 CLIENT_FILE_ID_REUSED`.
+        A job holds at most 50 files. Slots never confirmed are removed after 24 hours.
       requestBody:
         required: true
         content:
@@ -919,22 +922,33 @@ paths:
               kind: PHOTO
               contentType: image/jpeg
               sizeBytes: 2481920
-              sha256: 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08
       responses:
         '200':
-          description: Existing slot returned (retry)
+          description: The slot (new, or the existing one on a retry)
           content:
             application/json:
               schema: { $ref: '#/components/schemas/EvidenceSlot' }
-        '201':
-          description: New slot created
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/EvidenceSlot' }
+              example:
+                id: 5d4c3b2a-1908-4f7e-a6d5-c4b3a2918070
+                clientFileId: 0f1e2d3c-4b5a-4968-8776-655443322110
+                kind: PHOTO
+                contentType: image/jpeg
+                sizeBytes: 2481920
+                status: PENDING_UPLOAD
+                uploadUrl: http://localhost:9000/field-service-evidence/evidence/...?X-Amz-Signature=...
+                uploadHeaders: { Content-Type: image/jpeg }
+                uploadUrlExpiresAt: 2026-12-03T07:20:00Z
         '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: The `clientFileId` was already registered for a different file (`CLIENT_FILE_ID_REUSED`)
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
         '422':
-          description: Unsupported content type or file too large (`EVIDENCE_INVALID`)
+          description: The job already holds the maximum number of files (`TOO_MANY_EVIDENCE_FILES`)
           content:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }
@@ -945,11 +959,26 @@ paths:
     post:
       tags: [Installation]
       operationId: confirmEvidenceUploaded
-      summary: Confirm the upload finished (server verifies size/hash with storage)
+      summary: Confirm the upload finished; the server checks the stored file (permission `installation:complete`)
+      description: |
+        The server looks the file up in storage and checks its size and type against what was registered, and its SHA-256
+        against the one sent here. Safe to repeat: a confirmed file stays confirmed. Only confirmed files can be attached to a completion.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/EvidenceUploadedRequest' }
+            example: { sha256: 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08 }
       responses:
         '200': { description: Confirmed, content: { application/json: { schema: { $ref: '#/components/schemas/EvidenceSlot' } } } }
-        '409':
-          description: Object missing or does not match the declared size/hash (`EVIDENCE_MISMATCH`)
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422':
+          description: |
+            The stored file does not match. `code` is one of `EVIDENCE_NOT_UPLOADED`, `EVIDENCE_SIZE_MISMATCH`,
+            `EVIDENCE_TYPE_MISMATCH`, `EVIDENCE_HASH_MISMATCH`. Upload again and confirm again.
           content:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }
@@ -959,14 +988,17 @@ paths:
     post:
       tags: [Installation]
       operationId: submitCompletion
-      summary: Complete a job (online or delayed offline sync) — idempotent on `syncId` (permission `installation:complete`)
+      summary: Complete a job (online, or a delayed offline sync) — idempotent on `syncId` (permission `installation:complete`)
       description: |
         **Rules**
-        - `(jobId, syncId)` is unique: repeating the same submission returns the **original stored response** (same status code and body) and has no second effect.
-        - The submission is applied only if the job is still `ASSIGNED`/`IN_PROGRESS` **to the caller** and its `version` equals `baseVersion`.
-        - Otherwise nothing is applied and nothing is discarded: the submission and its evidence are stored as `NEEDS_REVIEW` and the
-          response is `409` with a machine-readable `reason`. The office resolves it.
+        - `(jobId, syncId)` is unique. Repeating the same body returns the **original stored result** with `Idempotency-Replayed: true`
+          and has no second effect. The same `syncId` with a different body (or from another engineer) is `409 SYNC_ID_REUSED`.
+        - It is applied only if the job is still open **and assigned to the caller** and its `version` equals `baseVersion`.
+          Any change since then (reschedule, cancel, reassign) means the office must look.
+        - Otherwise nothing is applied and nothing is thrown away: the submission, its devices, materials and evidence are
+          stored as `NEEDS_REVIEW` and the response is `409 COMPLETION_NEEDS_REVIEW`. Repeating it returns the same `409`.
         - `completedAtClient` is data only; the server records its own `receivedAt`.
+        - An engineer who held the job at some point may still submit for it (so work done after a reassignment is kept); anyone else gets 404.
       requestBody:
         required: true
         content:
@@ -978,55 +1010,98 @@ paths:
               completedAtClient: 2026-12-03T06:48:12Z
               notes: Cable run through the balcony, customer present.
               devices:
-                - { deviceType: ONT, manufacturer: Acme, model: X200, serialNumber: ACM200-77A1-0042, macAddress: "00:1A:2B:3C:4D:5E", action: INSTALLED }
+                - { deviceType: ONT, manufacturer: Acme, model: X200, serialNumber: ACM200-77A1-0042, macAddress: "00:1a:2b:3c:4d:5e", action: INSTALLED }
               materials:
                 - { itemCode: CABLE-CAT6, quantity: 35.5, unit: m }
-              evidenceIds: [ 0f1e2d3c-4b5a-4968-8776-655443322110 ]
+              evidenceIds: [ 5d4c3b2a-1908-4f7e-a6d5-c4b3a2918070 ]
       responses:
-        '200':
-          description: Applied, or a repeat of an already-applied submission
-          headers:
-            Idempotency-Replayed: { schema: { type: boolean }, description: "true when this is a replay of a stored response" }
+        '201':
+          description: Applied; the job is now `COMPLETED`
           content:
             application/json:
               schema: { $ref: '#/components/schemas/CompletionResult' }
               example:
                 submissionId: b7c8d9e0-f1a2-4b3c-8d4e-5f6a7b8c9d0e
+                jobId: c1d2e3f4-a5b6-4c7d-8e9f-a0b1c2d3e4f5
+                syncId: 6a7b8c9d-0e1f-4a2b-8c3d-4e5f6a7b8c9d
                 status: APPLIED
                 jobStatus: COMPLETED
                 jobVersion: 4
-                receivedAt: 2026-12-03T07:02:40Z
+        '200':
+          description: A repeat of an already-applied submission (the stored result)
+          headers:
+            Idempotency-Replayed: { schema: { type: boolean }, description: "true: this is a replay of a stored result" }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CompletionResult' }
         '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
         '409':
-          description: Not applied — parked for office review (or the same `syncId` was reused for different content)
+          description: |
+            `COMPLETION_NEEDS_REVIEW`: not applied, kept for the office (the body's `submission` holds the stored result and
+            `conflictReason`). Or `SYNC_ID_REUSED`.
+          headers:
+            Idempotency-Replayed: { schema: { type: boolean }, description: "true when this repeats a stored submission" }
           content:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }
               example:
-                type: https://errors.example.test/completion-needs-review
-                title: Completion needs review
+                title: Conflict
                 status: 409
                 code: COMPLETION_NEEDS_REVIEW
-                reason: JOB_CANCELLED
                 detail: The job was cancelled by the office after your last sync. Your submission and photos were kept for review.
-                submissionId: b7c8d9e0-f1a2-4b3c-8d4e-5f6a7b8c9d0e
                 traceId: 4bf92f3577b34da6a3ce929d0e0e4736
-        '422': { $ref: '#/components/responses/Unprocessable' }
+                submission:
+                  submissionId: b7c8d9e0-f1a2-4b3c-8d4e-5f6a7b8c9d0e
+                  jobId: c1d2e3f4-a5b6-4c7d-8e9f-a0b1c2d3e4f5
+                  syncId: 6a7b8c9d-0e1f-4a2b-8c3d-4e5f6a7b8c9d
+                  status: NEEDS_REVIEW
+                  conflictReason: JOB_CANCELLED
+                  message: The job was cancelled by the office after your last sync. Your submission and photos were kept for review.
+                  jobStatus: CANCELLED
+                  jobVersion: 5
+        '422':
+          description: |
+            Valid shape but not acceptable: `DUPLICATE_SERIAL`, `DUPLICATE_EVIDENCE`, `EVIDENCE_NOT_FOUND`,
+            `EVIDENCE_NOT_READY` (not uploaded and confirmed, someone else's, or already used). Nothing is stored.
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
     get:
       tags: [Installation]
-      operationId: listCompletions
-      summary: Submissions for a job (office; permission `installation:read`)
+      operationId: listJobCompletions
+      summary: Submissions for a job, oldest first (office; permission `installation:read`)
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Size'
       responses:
         '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '200':
+          description: Submissions with their devices, materials and evidence (short-lived download links)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CompletionPage' }
+  /installation-completions:
+    get:
+      tags: [Installation]
+      operationId: listCompletionReviewQueue
+      summary: The review queue — submissions in your branches, oldest first (permission `installation:review`)
+      parameters:
+        - { name: status, in: query, description: Defaults to NEEDS_REVIEW, schema: { type: string, enum: [APPLIED, NEEDS_REVIEW, APPROVED, REJECTED], default: NEEDS_REVIEW } }
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Size'
+      responses:
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
         '200':
           description: Submissions
           content:
             application/json:
-              schema:
-                type: array
-                items: { $ref: '#/components/schemas/CompletionResult' }
+              schema: { $ref: '#/components/schemas/CompletionPage' }
   /installation-completions/{submissionId}/resolve:
     parameters:
       - { name: submissionId, in: path, required: true, schema: { type: string, format: uuid } }
@@ -1034,21 +1109,25 @@ paths:
       tags: [Installation]
       operationId: resolveCompletion
       summary: Office decision on a NEEDS_REVIEW submission (permission `installation:review`)
+      description: |
+        `APPROVE` applies the completion if the job can still be completed (the job becomes `COMPLETED`, its version
+        moves, so the engineer sees it on the next pull); if not (for example it was cancelled meanwhile) it is
+        `409 SUBMISSION_NOT_REVIEWABLE` and the submission stays in the queue. `REJECT` leaves the job unchanged.
+        Either way the decision is audited. A submission can be decided once.
       requestBody:
         required: true
         content:
           application/json:
-            schema:
-              type: object
-              required: [decision]
-              properties:
-                decision: { type: string, enum: [APPROVE, REJECT] }
-                note: { type: string, maxLength: 500 }
+            schema: { $ref: '#/components/schemas/ResolveRequest' }
+            example: { decision: APPROVE, note: Checked with the engineer by phone. }
       responses:
-        '200': { description: Resolved, content: { application/json: { schema: { $ref: '#/components/schemas/CompletionResult' } } } }
+        '200': { description: Resolved, content: { application/json: { schema: { $ref: '#/components/schemas/CompletionDetail' } } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
         '409':
-          description: Not awaiting review, or approving would complete a job that is already completed (`SUBMISSION_NOT_REVIEWABLE`)
+          description: Already decided, or the job can no longer be completed (`SUBMISSION_NOT_REVIEWABLE`)
           content:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }
@@ -1056,42 +1135,31 @@ paths:
     post:
       tags: [Installation]
       operationId: batchSubmitCompletions
-      summary: Submit several queued completions in one request; each item succeeds or fails independently
+      summary: Submit several queued completions in one request (permission `installation:complete`)
+      description: |
+        Items are handled one by one, in the order given, each in its own transaction, so one failing item never blocks
+        the others. The response is always `207`; each result carries the status the single call would have returned
+        (`201`, `200`, `409`, `404`, `422`, ...). Retrying the whole batch is safe: items already stored come back as `200`/`409` replays.
+        At most 50 items. A malformed body (or more than 50 items) is a plain `400` for the whole request.
       requestBody:
         required: true
         content:
           application/json:
-            schema:
-              type: object
-              required: [items]
-              properties:
-                items:
-                  type: array
-                  minItems: 1
-                  maxItems: 50
-                  items:
-                    type: object
-                    required: [jobId, submission]
-                    properties:
-                      jobId: { type: string, format: uuid }
-                      submission: { $ref: '#/components/schemas/CompletionRequest' }
+            schema: { $ref: '#/components/schemas/BatchCompletionRequest' }
       responses:
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
         '207':
           description: Per-item results (HTTP 207 Multi-Status)
           content:
             application/json:
-              schema:
-                type: object
-                properties:
-                  results:
-                    type: array
-                    items:
-                      type: object
-                      properties:
-                        syncId: { type: string, format: uuid }
-                        status: { type: integer, description: HTTP status this item would have returned }
-                        body: { type: object, additionalProperties: true }
+              schema: { $ref: '#/components/schemas/BatchCompletionResponse' }
+              example:
+                results:
+                  - { jobId: c1d2e3f4-a5b6-4c7d-8e9f-a0b1c2d3e4f5, syncId: 6a7b8c9d-0e1f-4a2b-8c3d-4e5f6a7b8c9d, status: 201, result: { status: APPLIED, jobStatus: COMPLETED, jobVersion: 4 } }
+                  - { jobId: d2e3f4a5-b6c7-4d8e-9fa0-b1c2d3e4f5a6, syncId: 7b8c9d0e-1f2a-4b3c-9d4e-5f6a7b8c9d0e, status: 409, code: COMPLETION_NEEDS_REVIEW, result: { status: NEEDS_REVIEW, conflictReason: JOB_CHANGED } }
+                  - { jobId: e3f4a5b6-c7d8-4e9f-a0b1-c2d3e4f5a6b7, syncId: 8c9d0e1f-2a3b-4c4d-8e5f-6a7b8c9d0e1f, status: 404, code: JOB_NOT_FOUND, detail: Job not found. }
 
   # ------------------------------------------------------------------ Billing
   /services/{serviceId}/invoices:
@@ -1612,28 +1680,36 @@ components:
       type: object
       required: [clientFileId, kind, contentType, sizeBytes]
       properties:
-        clientFileId: { type: string, format: uuid }
+        clientFileId: { type: string, format: uuid, description: Made on the device; makes a retry find the same slot }
         kind: { type: string, enum: [PHOTO, SIGNATURE, DOCUMENT] }
         contentType: { type: string, enum: [image/jpeg, image/png, application/pdf] }
         sizeBytes: { type: integer, format: int64, minimum: 1, maximum: 10485760 }
-        sha256: { type: string, pattern: '^[0-9a-f]{64}$' }
+    EvidenceUploadedRequest:
+      type: object
+      required: [sha256]
+      properties:
+        sha256: { type: string, pattern: '^[0-9a-fA-F]{64}$', description: SHA-256 the device computed over the file it uploaded }
     EvidenceSlot:
       type: object
       properties:
-        evidenceId: { type: string, format: uuid }
+        id: { type: string, format: uuid }
         clientFileId: { type: string, format: uuid }
+        kind: { type: string, enum: [PHOTO, SIGNATURE, DOCUMENT] }
+        contentType: { type: string }
+        sizeBytes: { type: integer, format: int64 }
         status: { type: string, enum: [PENDING_UPLOAD, UPLOADED] }
-        uploadUrl: { type: string, format: uri, description: Pre-signed PUT URL (short-lived); absent once uploaded }
+        uploadUrl: { type: string, format: uri, description: Signed `PUT` URL (short-lived); absent once uploaded }
+        uploadHeaders: { type: object, additionalProperties: { type: string }, description: Headers the upload must send (the `Content-Type`) }
         uploadUrlExpiresAt: { type: string, format: date-time }
     Device:
       type: object
       required: [deviceType, serialNumber]
       properties:
-        deviceType: { type: string, maxLength: 40 }
+        deviceType: { type: string, maxLength: 40, description: Stored upper-case }
         manufacturer: { type: string, maxLength: 80 }
         model: { type: string, maxLength: 80 }
-        serialNumber: { type: string, minLength: 3, maxLength: 100 }
-        macAddress: { type: string, pattern: '^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$' }
+        serialNumber: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._/-]{2,99}$', description: Stored upper-case; a serial may appear once per submission }
+        macAddress: { type: string, pattern: '^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$', description: Stored lower-case }
         action: { type: string, enum: [INSTALLED, REPLACED, REMOVED], default: INSTALLED }
     Material:
       type: object
@@ -1641,28 +1717,122 @@ components:
       properties:
         itemCode: { type: string, maxLength: 60 }
         description: { type: string, maxLength: 200 }
-        quantity: { type: number, exclusiveMinimum: 0 }
+        quantity: { type: number, exclusiveMinimum: 0, description: Up to 3 decimals }
         unit: { type: string, maxLength: 16 }
     CompletionRequest:
       type: object
       required: [syncId, baseVersion, completedAtClient]
       properties:
-        syncId: { type: string, format: uuid, description: Generated once on the device per submission }
-        baseVersion: { type: integer, format: int64, description: The job `version` the engineer last saw }
+        syncId: { type: string, format: uuid, description: Generated once on the device per submission; every retry sends the same one }
+        baseVersion: { type: integer, format: int64, minimum: 0, description: The job `version` the engineer last saw }
         completedAtClient: { type: string, format: date-time }
         notes: { type: string, maxLength: 2000 }
         devices: { type: array, items: { $ref: '#/components/schemas/Device' }, maxItems: 50 }
         materials: { type: array, items: { $ref: '#/components/schemas/Material' }, maxItems: 100 }
-        evidenceIds: { type: array, items: { type: string, format: uuid }, maxItems: 30 }
+        evidenceIds: { type: array, items: { type: string, format: uuid }, maxItems: 30, description: Confirmed uploads of this engineer for this job }
     CompletionResult:
       type: object
+      description: What the engineer is told; stored and replayed for a repeated `syncId`
       properties:
         submissionId: { type: string, format: uuid }
-        status: { type: string, enum: [APPLIED, NEEDS_REVIEW, APPROVED, REJECTED] }
-        conflictReason: { type: string, enum: [JOB_CANCELLED, JOB_REASSIGNED, JOB_CHANGED, JOB_ALREADY_COMPLETED] }
+        jobId: { type: string, format: uuid }
+        syncId: { type: string, format: uuid }
+        status: { type: string, enum: [APPLIED, NEEDS_REVIEW] }
+        conflictReason: { type: [string, 'null'], enum: [JOB_CANCELLED, JOB_REASSIGNED, JOB_CHANGED, JOB_ALREADY_COMPLETED, null] }
+        message: { type: [string, 'null'], description: A sentence for the engineer when parked }
         jobStatus: { $ref: '#/components/schemas/JobStatus' }
         jobVersion: { type: integer, format: int64 }
+    CompletionDetail:
+      type: object
+      description: A submission as the office sees it
+      properties:
+        id: { type: string, format: uuid }
+        jobId: { type: string, format: uuid }
+        engineerId: { type: string, format: uuid }
+        syncId: { type: string, format: uuid }
+        baseVersion: { type: integer, format: int64 }
+        status: { type: string, enum: [APPLIED, NEEDS_REVIEW, APPROVED, REJECTED] }
+        conflictReason: { type: [string, 'null'], enum: [JOB_CANCELLED, JOB_REASSIGNED, JOB_CHANGED, JOB_ALREADY_COMPLETED, null] }
+        conflictExplanation: { type: [string, 'null'] }
+        completedAtClient: { type: string, format: date-time }
         receivedAt: { type: string, format: date-time }
+        notes: { type: [string, 'null'] }
+        resolvedBy: { type: [string, 'null'], format: uuid }
+        resolvedAt: { type: [string, 'null'], format: date-time }
+        resolutionNote: { type: [string, 'null'] }
+        devices:
+          type: array
+          items:
+            type: object
+            properties:
+              deviceType: { type: string }
+              manufacturer: { type: [string, 'null'] }
+              model: { type: [string, 'null'] }
+              serialNumber: { type: string }
+              macAddress: { type: [string, 'null'] }
+              action: { type: string, enum: [INSTALLED, REPLACED, REMOVED] }
+        materials:
+          type: array
+          items:
+            type: object
+            properties:
+              itemCode: { type: string }
+              description: { type: [string, 'null'] }
+              quantity: { type: number }
+              unit: { type: string }
+        evidence:
+          type: array
+          items:
+            type: object
+            properties:
+              id: { type: string, format: uuid }
+              kind: { type: string, enum: [PHOTO, SIGNATURE, DOCUMENT] }
+              contentType: { type: string }
+              sizeBytes: { type: [integer, 'null'], format: int64 }
+              status: { type: string, enum: [PENDING_UPLOAD, UPLOADED] }
+              downloadUrl: { type: [string, 'null'], format: uri, description: Short-lived (5 minutes); set once the file is confirmed }
+    CompletionPage:
+      type: object
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/CompletionDetail' } }
+        page: { type: integer }
+        size: { type: integer }
+        totalItems: { type: integer, format: int64 }
+        totalPages: { type: integer }
+    ResolveRequest:
+      type: object
+      required: [decision]
+      properties:
+        decision: { type: string, enum: [APPROVE, REJECT] }
+        note: { type: string, maxLength: 500 }
+    BatchCompletionRequest:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          minItems: 1
+          maxItems: 50
+          items:
+            type: object
+            required: [jobId, completion]
+            properties:
+              jobId: { type: string, format: uuid }
+              completion: { $ref: '#/components/schemas/CompletionRequest' }
+    BatchCompletionResponse:
+      type: object
+      properties:
+        results:
+          type: array
+          items:
+            type: object
+            properties:
+              jobId: { type: string, format: uuid }
+              syncId: { type: string, format: uuid }
+              status: { type: integer, description: The HTTP status the single call would have returned }
+              result: { $ref: '#/components/schemas/CompletionResult' }
+              code: { type: [string, 'null'], description: Error code, or COMPLETION_NEEDS_REVIEW when parked }
+              detail: { type: [string, 'null'] }
 
     # ---- billing
     InvoiceStatus: { type: string, enum: [ISSUED, PARTIALLY_PAID, PAID, CANCELLED] }

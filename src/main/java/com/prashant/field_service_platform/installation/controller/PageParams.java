@@ -32,6 +32,15 @@ final class PageParams {
     }
   }
 
+  /** Oldest first, so the review queue is worked in the order things arrived. */
+  static PageQuery forCompletions(@Nullable Integer page, @Nullable Integer size) {
+    try {
+      return PageQuery.of(page, size, null, false, Set.of(), Sort.by("receivedAt"));
+    } catch (IllegalArgumentException e) {
+      throw new InvalidRequestException("INVALID_PAGE_REQUEST", e.getMessage());
+    }
+  }
+
   static void checkPaging(int page, int size) {
     try {
       new PageQuery(page, size, Sort.unsorted());
