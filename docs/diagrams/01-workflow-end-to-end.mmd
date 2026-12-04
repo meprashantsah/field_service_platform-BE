@@ -1,0 +1,33 @@
+%% Main workflow: customer registration -> installation -> payment verification -> service activation
+flowchart TD
+  subgraph Office["Office staff (web operations panel)"]
+    A1["Register customer<br/>POST /customers · Idempotency-Key"] --> A2["Add service address<br/>POST /customers/{id}/addresses"]
+    A2 --> A3["Create service<br/>plan version + address chosen<br/>terms snapshot copied · status PENDING"]
+    A3 --> A4["Create installation job<br/>address snapshot copied · SCHEDULED"]
+    A4 --> A5["Assign engineer<br/>status ASSIGNED"]
+  end
+
+  subgraph Field["Field engineer (mobile, may be offline)"]
+    B1["Pull assigned jobs<br/>GET /engineer/installation-jobs?updatedSince="] --> B2["Work on site offline:<br/>devices, materials, photos queued"]
+    B2 --> B3["Sync completion<br/>POST /installation-jobs/{id}/completions<br/>sync_id + base_version"]
+  end
+
+  A5 --> B1
+  B3 --> C{"Job still completable<br/>and unchanged since base_version?"}
+  C -- yes --> D["Submission APPLIED<br/>job COMPLETED"]
+  C -- "no: cancelled / reassigned / changed" --> E["Submission NEEDS_REVIEW<br/>409 to the app · office notified"]
+  E --> F{"Office decision"}
+  F -- approve --> D
+  F -- reject --> G["Submission REJECTED<br/>job stays as the office left it"]
+
+  subgraph Billing["Billing (thin)"]
+    H1["Generate initial invoice<br/>prices from the terms snapshot"] --> H2["Record payment<br/>Idempotency-Key"] --> H3["Allocate to invoice<br/>one transaction"]
+  end
+  A3 --> H1
+
+  D --> I{"Activation policy<br/>(re-checked under lock)"}
+  H3 --> I
+  I -- "installation done AND payment satisfied" --> J["Service ACTIVE<br/>audit record + ServiceActivated event"]
+  I -- "a check fails" --> K["409 with failed check codes"]
+  K --> L["Override: requested by one user,<br/>approved by a different user<br/>scoped · expiring · audited"]
+  L --> I

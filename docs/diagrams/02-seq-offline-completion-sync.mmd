@@ -1,0 +1,46 @@
+%% Offline installation completion, delayed sync and conflict with an office change (rule R3)
+sequenceDiagram
+  autonumber
+  actor Eng as Engineer (field app)
+  participant API as API (installation module)
+  participant DB as PostgreSQL
+  participant S3 as Object storage
+  actor Ofc as Office user
+
+  Eng->>API: GET /engineer/installation-jobs?updatedSince=T0
+  API->>DB: jobs assigned to me (+ recently unassigned = tombstones)
+  API-->>Eng: job J (version 3, address snapshot)
+  Note over Eng: goes offline, completes the install,<br/>queues submission S1 {sync_id, base_version=3, devices, materials, photos}
+
+  Ofc->>API: POST /installation-jobs/J/cancel (If-Match: 3)
+  API->>DB: job J -> CANCELLED, version 4, assignment closed
+
+  Note over Eng: back online
+  loop each photo (retry-safe)
+    Eng->>API: POST /installation-jobs/J/evidence {client_file_id}
+    API->>DB: INSERT evidence (job_id, client_file_id) ON CONFLICT -> same row
+    API-->>Eng: pre-signed upload URL
+    Eng->>S3: PUT file (pre-signed)
+  end
+
+  Eng->>API: POST /installation-jobs/J/completions {sync_id=S1, base_version=3, ...}
+  API->>DB: BEGIN
+  API->>DB: INSERT submission (job_id, sync_id) ON CONFLICT DO NOTHING
+  alt row already existed (repeated sync)
+    API-->>Eng: stored result_snapshot (same status code and body)
+  else new submission
+    API->>DB: SELECT job J FOR UPDATE
+    alt job ASSIGNED/IN_PROGRESS to me and version == base_version
+      API->>DB: job -> COMPLETED, devices, materials, link evidence
+      API->>DB: submission APPLIED + audit record
+      API-->>Eng: 200 APPLIED
+    else cancelled / reassigned / changed since base_version
+      API->>DB: submission NEEDS_REVIEW (reason JOB_CANCELLED), evidence kept, audit record
+      API-->>Eng: 409 NEEDS_REVIEW {reason}
+    end
+  end
+  API->>DB: COMMIT
+  API--)Ofc: after commit: InstallationNeedsReview event -> notification
+  Ofc->>API: POST /installation-completions/{id}/resolve {approve|reject, note}
+  Eng->>API: retry S1 after a timeout
+  API-->>Eng: same stored response, no second effect

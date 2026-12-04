@@ -1,0 +1,9 @@
+%% Completion submission lifecycle (one row per offline/online sync attempt)
+stateDiagram-v2
+  [*] --> APPLIED: checks pass (job completable, assignee matches, version unchanged)
+  [*] --> NEEDS_REVIEW: conflict (JOB_CANCELLED, JOB_REASSIGNED, JOB_CHANGED, JOB_ALREADY_COMPLETED)
+  NEEDS_REVIEW --> APPROVED: office approves, completion applied
+  NEEDS_REVIEW --> REJECTED: office rejects, job unchanged
+  APPLIED --> [*]
+  APPROVED --> [*]
+  REJECTED --> [*]

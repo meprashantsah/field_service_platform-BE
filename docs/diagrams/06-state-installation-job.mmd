@@ -1,0 +1,13 @@
+%% Installation job lifecycle (installation module). Every transition bumps job.version.
+stateDiagram-v2
+  [*] --> SCHEDULED: office creates job
+  SCHEDULED --> ASSIGNED: assign engineer
+  ASSIGNED --> ASSIGNED: reassign / reschedule
+  ASSIGNED --> IN_PROGRESS: engineer starts (online)
+  ASSIGNED --> COMPLETED: completion accepted
+  IN_PROGRESS --> COMPLETED: completion accepted
+  SCHEDULED --> CANCELLED: office cancels
+  ASSIGNED --> CANCELLED: office cancels
+  IN_PROGRESS --> CANCELLED: office cancels
+  COMPLETED --> [*]
+  CANCELLED --> [*]

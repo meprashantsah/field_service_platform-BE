@@ -1,0 +1,30 @@
+# No Spring profiles: environment-specific values come from environment variables.
+
+server:
+  shutdown: graceful
+
+spring:
+  application:
+    name: field-service-platform
+  threads:
+    virtual:
+      enabled: true
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/field_service}
+    username: ${DB_USER:field_service}
+    password: ${DB_PASSWORD:}
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate
+
+app:
+  auth:
+    jwt-secret: ${JWT_SECRET}
+  dev-seed:
+    enabled: ${DEV_SEED_ENABLED:false}
+
+logging:
+  pattern:
+    # shows the traceId set by TraceIdFilter
+    correlation: "[%X{traceId:-}] "

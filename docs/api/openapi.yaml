@@ -1,0 +1,1589 @@
+openapi: 3.1.0
+info:
+  title: Subscription & Field-Service Platform API
+  version: 1.0.0-draft
+  license:
+    name: Proprietary (assignment submission)
+  description: |
+    REST API for customers, services, installation jobs and payments.
+
+    **Conventions**
+    - Base path `/api/v1`. JSON only. Timestamps are ISO-8601 UTC. Money is a decimal string plus an ISO-4217 currency.
+    - Authentication: `Authorization: Bearer <JWT>`. Every endpoint also checks a **permission** and the caller's **branch scope**.
+      A record outside the caller's branches returns **404** (never 403), so IDs cannot be probed.
+    - Retryable `POST`s accept an **`Idempotency-Key`** header (UUID). Same key + same body replays the first response
+      (header `Idempotency-Replayed: true`); same key + different body is `422 IDEMPOTENCY_KEY_REUSED`; a concurrent duplicate is `409 REQUEST_IN_PROGRESS`.
+    - Concurrency: mutable resources expose `version`; send it back in `If-Match` (or in the body where stated). A stale version is `409`.
+    - Lists are paginated: `page` (0-based), `size` (default 20, max 100), `sort` from an allow-list. Large append-only lists
+      (payments, audit) use keyset pagination: `cursor` + `size`.
+    - Errors use RFC 7807 `application/problem+json` with a stable `code` and a `traceId`.
+    - Status: **design baseline**, reconciled with the code in Phase 05. Operations marked `x-implementation: design-only` belong to modules that are designed but not built in the submission (customers, services, activation, billing); authentication, installation, evidence, offline sync and audit operations are implemented.
+servers:
+  - url: http://localhost:8080/api/v1
+    description: Local development
+security:
+  - bearerAuth: []
+tags:
+  - name: Auth
+    description: Login, token refresh and current user
+  - name: Customers
+    description: Customer registration, search and service addresses
+  - name: Services
+    description: Customer services, terms snapshot, activation gate and overrides
+  - name: Installation
+    description: Installation jobs, offline completion sync and evidence
+  - name: Billing
+    description: Invoices, payments and provider callbacks
+  - name: Audit
+    description: Append-only audit trail
+
+paths:
+  # ------------------------------------------------------------------ Auth
+  /auth/login:
+    post:
+      tags: [Auth]
+      operationId: login
+      summary: Exchange credentials for tokens
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/LoginRequest' }
+            example: { email: engineer1@example.test, password: "<password>" }
+      responses:
+        '200':
+          description: Tokens issued
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TokenResponse' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '423':
+          description: Account temporarily locked after repeated failures
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+  /auth/refresh:
+    post:
+      tags: [Auth]
+      operationId: refreshToken
+      summary: Rotate the refresh token (the old one is revoked; reuse revokes the whole family)
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [refreshToken]
+              properties:
+                refreshToken: { type: string }
+      responses:
+        '200':
+          description: New token pair
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TokenResponse' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /auth/logout:
+    post:
+      tags: [Auth]
+      operationId: logout
+      summary: Revoke all of the caller's refresh tokens
+      responses:
+        '204': { description: Logged out }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /me:
+    get:
+      tags: [Auth]
+      operationId: getCurrentUser
+      summary: Current user, permissions and allowed branches
+      responses:
+        '200':
+          description: Current user
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CurrentUser' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  # ------------------------------------------------------------------ Customers
+  /customers:
+    post:
+      x-implementation: design-only
+      tags: [Customers]
+      operationId: registerCustomer
+      summary: Register a customer (permission `customer:create`)
+      description: |
+        The branch is taken from the caller's grant, never trusted from a free-form field:
+        `branchId` must be one of the caller's branches, otherwise `404`.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CustomerCreate' }
+            example:
+              branchId: 0b9a4c52-6f4e-4c61-9d0c-4a1c2f6a1b01
+              type: INDIVIDUAL
+              fullName: Asha Verma
+              email: asha.verma@example.test
+              phone: "+919800000001"
+              address:
+                label: Home
+                line1: 12 Lake View Road
+                city: Pune
+                postalCode: "411001"
+                country: IN
+      responses:
+        '201':
+          description: Created
+          headers:
+            Location: { schema: { type: string }, description: URL of the new customer }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Customer' }
+              example:
+                id: 7d5f1c2e-3a4b-4c5d-8e9f-0a1b2c3d4e5f
+                customerNumber: CUS-00000042
+                branchId: 0b9a4c52-6f4e-4c61-9d0c-4a1c2f6a1b01
+                type: INDIVIDUAL
+                fullName: Asha Verma
+                email: asha.verma@example.test
+                phone: "+919800000001"
+                status: ACTIVE
+                version: 0
+                createdAt: 2026-12-02T09:30:00Z
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: Phone already registered in this branch (`CUSTOMER_PHONE_EXISTS`) or a concurrent duplicate request
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+    get:
+      x-implementation: design-only
+      tags: [Customers]
+      operationId: listCustomers
+      summary: Search customers in the caller's branches (permission `customer:read`)
+      parameters:
+        - { name: q, in: query, description: "Prefix match on name, phone or customer number", schema: { type: string, maxLength: 100 } }
+        - { name: status, in: query, schema: { $ref: '#/components/schemas/CustomerStatus' } }
+        - { name: branchId, in: query, description: "Can only narrow within the caller's branches", schema: { type: string, format: uuid } }
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Size'
+        - { name: sort, in: query, description: "Allow-list: createdAt, fullName. Example: createdAt,desc", schema: { type: string, default: "createdAt,desc" } }
+      responses:
+        '200':
+          description: A page of customers
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CustomerPage' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /customers/{customerId}:
+    parameters:
+      - $ref: '#/components/parameters/CustomerId'
+    get:
+      x-implementation: design-only
+      tags: [Customers]
+      operationId: getCustomer
+      summary: Get a customer (404 if outside the caller's branches)
+      responses:
+        '200':
+          description: Customer
+          headers:
+            ETag: { schema: { type: string }, description: "The version, quoted" }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Customer' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    patch:
+      x-implementation: design-only
+      tags: [Customers]
+      operationId: updateCustomer
+      summary: Update contact details (permission `customer:update`)
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CustomerUpdate' }
+      responses:
+        '200':
+          description: Updated
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Customer' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+  /customers/{customerId}/addresses:
+    parameters:
+      - $ref: '#/components/parameters/CustomerId'
+    get:
+      x-implementation: design-only
+      tags: [Customers]
+      operationId: listAddresses
+      summary: List a customer's service addresses
+      responses:
+        '200':
+          description: Addresses
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/Address' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    post:
+      x-implementation: design-only
+      tags: [Customers]
+      operationId: addAddress
+      summary: Add a service/installation address (existing addresses are untouched)
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AddressInput' }
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Address' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /customers/{customerId}/addresses/{addressId}:
+    parameters:
+      - $ref: '#/components/parameters/CustomerId'
+      - { name: addressId, in: path, required: true, schema: { type: string, format: uuid } }
+    patch:
+      x-implementation: design-only
+      tags: [Customers]
+      operationId: updateAddress
+      summary: Edit one address. Existing services, jobs and invoices keep their own snapshots.
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AddressInput' }
+      responses:
+        '200':
+          description: Updated
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Address' }
+        '404':
+          description: Customer or address not found, or the address does not belong to this customer
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  # ------------------------------------------------------------------ Services (design only)
+  /customers/{customerId}/services:
+    parameters:
+      - $ref: '#/components/parameters/CustomerId'
+    post:
+      x-implementation: design-only
+      tags: [Services]
+      operationId: createService
+      summary: Subscribe the customer to a plan version at one address (permission `service:create`)
+      description: |
+        The plan version's terms are **copied** into the service (`terms`). Later plan changes never alter this service.
+        Each service is independent of the customer's other services.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ServiceCreate' }
+            example:
+              addressId: 5e6f7a8b-9c0d-4e1f-a2b3-c4d5e6f7a8b9
+              planId: 1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d
+              planVersionNumber: 2
+      responses:
+        '201':
+          description: Service created in status PENDING
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Service' }
+              example:
+                id: 9c8b7a6d-5e4f-4a3b-9c2d-1e0f9a8b7c6d
+                serviceNumber: SVC-00000107
+                customerId: 7d5f1c2e-3a4b-4c5d-8e9f-0a1b2c3d4e5f
+                addressId: 5e6f7a8b-9c0d-4e1f-a2b3-c4d5e6f7a8b9
+                status: PENDING
+                terms:
+                  planId: 1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d
+                  planVersionNumber: 2
+                  price: { amount: "799.0000", currency: INR }
+                  billingPeriod: MONTHLY
+                  contractMonths: 12
+                  installationRequired: true
+                  paymentRequired: true
+                  benefits: { speedMbps: 100, dataCapGb: null }
+                version: 0
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404':
+          description: Customer, address or plan not found (or not visible), or the address belongs to another customer
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '409':
+          description: Plan version is not PUBLISHED (`PLAN_VERSION_NOT_AVAILABLE`)
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+    get:
+      x-implementation: design-only
+      tags: [Services]
+      operationId: listCustomerServices
+      summary: List a customer's services
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Size'
+      responses:
+        '200':
+          description: Services
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ServicePage' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /services:
+    get:
+      x-implementation: design-only
+      tags: [Services]
+      operationId: listServices
+      summary: List services in the caller's branches
+      parameters:
+        - { name: status, in: query, schema: { $ref: '#/components/schemas/ServiceStatus' } }
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Size'
+      responses:
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '200':
+          description: Services
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ServicePage' }
+  /services/{serviceId}:
+    parameters:
+      - $ref: '#/components/parameters/ServiceId'
+    get:
+      x-implementation: design-only
+      tags: [Services]
+      operationId: getService
+      summary: Get a service
+      responses:
+        '200':
+          description: Service
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Service' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /services/{serviceId}/suspend:
+    parameters:
+      - $ref: '#/components/parameters/ServiceId'
+    post:
+      x-implementation: design-only
+      tags: [Services]
+      operationId: suspendService
+      summary: Suspend an ACTIVE service
+      parameters: [ { $ref: '#/components/parameters/IfMatch' } ]
+      responses:
+        '200': { description: Suspended, content: { application/json: { schema: { $ref: '#/components/schemas/Service' } } } }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /services/{serviceId}/resume:
+    parameters:
+      - $ref: '#/components/parameters/ServiceId'
+    post:
+      x-implementation: design-only
+      tags: [Services]
+      operationId: resumeService
+      summary: Resume a SUSPENDED service
+      parameters: [ { $ref: '#/components/parameters/IfMatch' } ]
+      responses:
+        '200': { description: Resumed, content: { application/json: { schema: { $ref: '#/components/schemas/Service' } } } }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /services/{serviceId}/cancel:
+    parameters:
+      - $ref: '#/components/parameters/ServiceId'
+    post:
+      x-implementation: design-only
+      tags: [Services]
+      operationId: cancelService
+      summary: Cancel a service (permission `service:cancel`)
+      parameters: [ { $ref: '#/components/parameters/IfMatch' } ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              properties:
+                reason: { type: string, minLength: 3, maxLength: 500 }
+      responses:
+        '200': { description: Cancelled, content: { application/json: { schema: { $ref: '#/components/schemas/Service' } } } }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /services/{serviceId}/terms-changes:
+    parameters:
+      - $ref: '#/components/parameters/ServiceId'
+    post:
+      x-implementation: design-only
+      tags: [Services]
+      operationId: requestTermsChange
+      summary: Request an explicit change of this service's terms (permission `service:terms-change:request`)
+      description: Without an approved change record a service's terms never move (rule R6).
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [toPlanVersionNumber, reason, effectiveDate]
+              properties:
+                toPlanVersionNumber: { type: integer, minimum: 1 }
+                reason: { type: string, minLength: 3, maxLength: 500 }
+                effectiveDate: { type: string, format: date }
+      responses:
+        '201': { description: Requested, content: { application/json: { schema: { $ref: '#/components/schemas/TermsChange' } } } }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /terms-changes/{termsChangeId}/approve:
+    parameters:
+      - { name: termsChangeId, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      x-implementation: design-only
+      tags: [Services]
+      operationId: approveTermsChange
+      summary: Approve and apply (permission `service:terms-change:approve`; approver must differ from requester)
+      responses:
+        '200': { description: Applied, content: { application/json: { schema: { $ref: '#/components/schemas/TermsChange' } } } }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /services/{serviceId}/activation-status:
+    parameters:
+      - $ref: '#/components/parameters/ServiceId'
+    get:
+      x-implementation: design-only
+      tags: [Services]
+      operationId: getActivationStatus
+      summary: Which activation checks pass, fail or are covered by an override
+      responses:
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '200':
+          description: Check results
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ActivationStatus' }
+              example:
+                serviceId: 9c8b7a6d-5e4f-4a3b-9c2d-1e0f9a8b7c6d
+                canActivate: false
+                checks:
+                  - { code: INSTALLATION, required: true, satisfied: true, overriddenBy: null }
+                  - { code: PAYMENT, required: true, satisfied: false, overriddenBy: null }
+  /services/{serviceId}/activate:
+    parameters:
+      - $ref: '#/components/parameters/ServiceId'
+    post:
+      x-implementation: design-only
+      tags: [Services]
+      operationId: activateService
+      summary: Activate a service (permission `activation:request`)
+      description: |
+        Runs in one transaction that locks the service and **re-evaluates the activation policy**. Succeeds only when the required
+        installation and payment checks pass, or each failing check is covered by an APPROVED, unexpired override.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200':
+          description: Service is ACTIVE
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Service' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: Activation checks not satisfied (`ACTIVATION_CHECKS_FAILED`, with `failedChecks`)
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+              example:
+                type: https://errors.example.test/activation-checks-failed
+                title: Activation checks not satisfied
+                status: 409
+                code: ACTIVATION_CHECKS_FAILED
+                detail: Payment has not been received for this service.
+                failedChecks: [PAYMENT]
+                traceId: 4bf92f3577b34da6a3ce929d0e0e4736
+  /services/{serviceId}/activation-overrides:
+    parameters:
+      - $ref: '#/components/parameters/ServiceId'
+    post:
+      x-implementation: design-only
+      tags: [Services]
+      operationId: requestActivationOverride
+      summary: Request an override for ONE check (permission `activation:override:request`)
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [checkCode, reason, expiresAt]
+              properties:
+                checkCode: { type: string, enum: [INSTALLATION, PAYMENT] }
+                reason: { type: string, minLength: 10, maxLength: 500 }
+                expiresAt: { type: string, format: date-time }
+      responses:
+        '201': { description: Requested, content: { application/json: { schema: { $ref: '#/components/schemas/ActivationOverride' } } } }
+        '409':
+          description: An open override already exists for this service and check (`OVERRIDE_ALREADY_OPEN`)
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+  /activation-overrides/{overrideId}/approve:
+    parameters:
+      - { name: overrideId, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      x-implementation: design-only
+      tags: [Services]
+      operationId: approveActivationOverride
+      summary: Approve (permission `activation:override:approve`; the approver can never be the requester)
+      responses:
+        '200': { description: Approved, content: { application/json: { schema: { $ref: '#/components/schemas/ActivationOverride' } } } }
+        '403':
+          description: Missing permission, or approver is the requester (`SELF_APPROVAL_NOT_ALLOWED`)
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /activation-overrides/{overrideId}/reject:
+    parameters:
+      - { name: overrideId, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      x-implementation: design-only
+      tags: [Services]
+      operationId: rejectActivationOverride
+      summary: Reject an override request
+      responses:
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '200': { description: Rejected, content: { application/json: { schema: { $ref: '#/components/schemas/ActivationOverride' } } } }
+
+  # ------------------------------------------------------------------ Installation (office)
+  /installation-jobs:
+    post:
+      tags: [Installation]
+      operationId: createInstallationJob
+      summary: Create a job for a PENDING service (permission `installation:manage`)
+      description: The customer's address is **snapshotted** into the job at creation.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [serviceId]
+              properties:
+                serviceId: { type: string, format: uuid }
+                scheduledStart: { type: string, format: date-time }
+                scheduledEnd: { type: string, format: date-time }
+      responses:
+        '201': { description: Created (SCHEDULED), content: { application/json: { schema: { $ref: '#/components/schemas/InstallationJob' } } } }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: The service already has an open or completed job (`JOB_ALREADY_EXISTS`)
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+    get:
+      tags: [Installation]
+      operationId: listInstallationJobs
+      summary: List jobs in the caller's branches (permission `installation:read`)
+      parameters:
+        - { name: status, in: query, schema: { $ref: '#/components/schemas/JobStatus' } }
+        - { name: engineerId, in: query, schema: { type: string, format: uuid } }
+        - { name: scheduledFrom, in: query, schema: { type: string, format: date-time } }
+        - { name: scheduledTo, in: query, schema: { type: string, format: date-time } }
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Size'
+      responses:
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '200':
+          description: Jobs
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/JobPage' }
+  /installation-jobs/{jobId}:
+    parameters:
+      - $ref: '#/components/parameters/JobId'
+    get:
+      tags: [Installation]
+      operationId: getInstallationJob
+      summary: Job detail. Engineers can only see jobs assigned to them.
+      responses:
+        '200':
+          description: Job
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/InstallationJob' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /installation-jobs/{jobId}/assign:
+    parameters:
+      - $ref: '#/components/parameters/JobId'
+    post:
+      tags: [Installation]
+      operationId: assignInstallationJob
+      summary: Assign or reassign an engineer (bumps the job version; the previous engineer sees a tombstone on next pull)
+      parameters: [ { $ref: '#/components/parameters/IfMatch' } ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [engineerId]
+              properties:
+                engineerId: { type: string, format: uuid }
+      responses:
+        '200': { description: Assigned, content: { application/json: { schema: { $ref: '#/components/schemas/InstallationJob' } } } }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422':
+          description: Engineer has no engineer grant in the job's branch (`ENGINEER_NOT_IN_BRANCH`)
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+  /installation-jobs/{jobId}/reschedule:
+    parameters:
+      - $ref: '#/components/parameters/JobId'
+    post:
+      tags: [Installation]
+      operationId: rescheduleInstallationJob
+      summary: Change the visit window (bumps the version)
+      parameters: [ { $ref: '#/components/parameters/IfMatch' } ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [scheduledStart, scheduledEnd]
+              properties:
+                scheduledStart: { type: string, format: date-time }
+                scheduledEnd: { type: string, format: date-time }
+      responses:
+        '200': { description: Rescheduled, content: { application/json: { schema: { $ref: '#/components/schemas/InstallationJob' } } } }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+  /installation-jobs/{jobId}/cancel:
+    parameters:
+      - $ref: '#/components/parameters/JobId'
+    post:
+      tags: [Installation]
+      operationId: cancelInstallationJob
+      summary: Cancel a job that is not COMPLETED
+      parameters: [ { $ref: '#/components/parameters/IfMatch' } ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              properties:
+                reason: { type: string, minLength: 3, maxLength: 500 }
+      responses:
+        '200': { description: Cancelled, content: { application/json: { schema: { $ref: '#/components/schemas/InstallationJob' } } } }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  # ------------------------------------------------------------------ Installation (field)
+  /engineer/installation-jobs:
+    get:
+      tags: [Installation]
+      operationId: listMyInstallationJobs
+      summary: Jobs assigned to me — supports incremental pull for offline use (permission `installation:read-assigned`)
+      description: |
+        Returns jobs currently assigned to the caller **plus tombstones** for jobs changed since `updatedSince`
+        (cancelled, reassigned away, rescheduled). The app stores the returned `serverTime` and sends it as the next `updatedSince`.
+      parameters:
+        - { name: updatedSince, in: query, description: Return only changes after this instant, schema: { type: string, format: date-time } }
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Size'
+      responses:
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '200':
+          description: My jobs and tombstones
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MyJobsResponse' }
+              example:
+                serverTime: 2026-12-02T10:15:00Z
+                content:
+                  - id: c1d2e3f4-a5b6-4c7d-8e9f-a0b1c2d3e4f5
+                    jobNumber: JOB-00000031
+                    status: ASSIGNED
+                    version: 3
+                    removed: false
+                    addressSnapshot: { label: Home, line1: 12 Lake View Road, city: Pune, postalCode: "411001", country: IN }
+                    scheduledStart: 2026-12-03T05:30:00Z
+                    scheduledEnd: 2026-12-03T07:30:00Z
+                  - id: d2e3f4a5-b6c7-4d8e-9fa0-b1c2d3e4f5a6
+                    jobNumber: JOB-00000029
+                    status: CANCELLED
+                    version: 5
+                    removed: true
+                page: { number: 0, size: 20, totalElements: 2, totalPages: 1 }
+  /installation-jobs/{jobId}/evidence:
+    parameters:
+      - $ref: '#/components/parameters/JobId'
+    post:
+      tags: [Installation]
+      operationId: createEvidenceSlot
+      summary: Register an evidence file and get a pre-signed upload URL (idempotent per `clientFileId`)
+      description: |
+        The file itself is uploaded straight to object storage with the returned URL (`PUT`). Calling this again with the same
+        `clientFileId` returns the same slot, so an offline retry never creates a duplicate.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/EvidenceSlotRequest' }
+            example:
+              clientFileId: 0f1e2d3c-4b5a-4968-8776-655443322110
+              kind: PHOTO
+              contentType: image/jpeg
+              sizeBytes: 2481920
+              sha256: 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08
+      responses:
+        '200':
+          description: Existing slot returned (retry)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/EvidenceSlot' }
+        '201':
+          description: New slot created
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/EvidenceSlot' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422':
+          description: Unsupported content type or file too large (`EVIDENCE_INVALID`)
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+  /installation-jobs/{jobId}/evidence/{evidenceId}/uploaded:
+    parameters:
+      - $ref: '#/components/parameters/JobId'
+      - { name: evidenceId, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      tags: [Installation]
+      operationId: confirmEvidenceUploaded
+      summary: Confirm the upload finished (server verifies size/hash with storage)
+      responses:
+        '200': { description: Confirmed, content: { application/json: { schema: { $ref: '#/components/schemas/EvidenceSlot' } } } }
+        '409':
+          description: Object missing or does not match the declared size/hash (`EVIDENCE_MISMATCH`)
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+  /installation-jobs/{jobId}/completions:
+    parameters:
+      - $ref: '#/components/parameters/JobId'
+    post:
+      tags: [Installation]
+      operationId: submitCompletion
+      summary: Complete a job (online or delayed offline sync) — idempotent on `syncId` (permission `installation:complete`)
+      description: |
+        **Rules**
+        - `(jobId, syncId)` is unique: repeating the same submission returns the **original stored response** (same status code and body) and has no second effect.
+        - The submission is applied only if the job is still `ASSIGNED`/`IN_PROGRESS` **to the caller** and its `version` equals `baseVersion`.
+        - Otherwise nothing is applied and nothing is discarded: the submission and its evidence are stored as `NEEDS_REVIEW` and the
+          response is `409` with a machine-readable `reason`. The office resolves it.
+        - `completedAtClient` is data only; the server records its own `receivedAt`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CompletionRequest' }
+            example:
+              syncId: 6a7b8c9d-0e1f-4a2b-8c3d-4e5f6a7b8c9d
+              baseVersion: 3
+              completedAtClient: 2026-12-03T06:48:12Z
+              notes: Cable run through the balcony, customer present.
+              devices:
+                - { deviceType: ONT, manufacturer: Acme, model: X200, serialNumber: ACM200-77A1-0042, macAddress: "00:1A:2B:3C:4D:5E", action: INSTALLED }
+              materials:
+                - { itemCode: CABLE-CAT6, quantity: 35.5, unit: m }
+              evidenceIds: [ 0f1e2d3c-4b5a-4968-8776-655443322110 ]
+      responses:
+        '200':
+          description: Applied, or a repeat of an already-applied submission
+          headers:
+            Idempotency-Replayed: { schema: { type: boolean }, description: "true when this is a replay of a stored response" }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CompletionResult' }
+              example:
+                submissionId: b7c8d9e0-f1a2-4b3c-8d4e-5f6a7b8c9d0e
+                status: APPLIED
+                jobStatus: COMPLETED
+                jobVersion: 4
+                receivedAt: 2026-12-03T07:02:40Z
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: Not applied — parked for office review (or the same `syncId` was reused for different content)
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+              example:
+                type: https://errors.example.test/completion-needs-review
+                title: Completion needs review
+                status: 409
+                code: COMPLETION_NEEDS_REVIEW
+                reason: JOB_CANCELLED
+                detail: The job was cancelled by the office after your last sync. Your submission and photos were kept for review.
+                submissionId: b7c8d9e0-f1a2-4b3c-8d4e-5f6a7b8c9d0e
+                traceId: 4bf92f3577b34da6a3ce929d0e0e4736
+        '422': { $ref: '#/components/responses/Unprocessable' }
+    get:
+      tags: [Installation]
+      operationId: listCompletions
+      summary: Submissions for a job (office; permission `installation:read`)
+      responses:
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '200':
+          description: Submissions
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/CompletionResult' }
+  /installation-completions/{submissionId}/resolve:
+    parameters:
+      - { name: submissionId, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      tags: [Installation]
+      operationId: resolveCompletion
+      summary: Office decision on a NEEDS_REVIEW submission (permission `installation:review`)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [decision]
+              properties:
+                decision: { type: string, enum: [APPROVE, REJECT] }
+                note: { type: string, maxLength: 500 }
+      responses:
+        '200': { description: Resolved, content: { application/json: { schema: { $ref: '#/components/schemas/CompletionResult' } } } }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: Not awaiting review, or approving would complete a job that is already completed (`SUBMISSION_NOT_REVIEWABLE`)
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+  /sync/installation-completions:
+    post:
+      tags: [Installation]
+      operationId: batchSubmitCompletions
+      summary: Submit several queued completions in one request; each item succeeds or fails independently
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [items]
+              properties:
+                items:
+                  type: array
+                  minItems: 1
+                  maxItems: 50
+                  items:
+                    type: object
+                    required: [jobId, submission]
+                    properties:
+                      jobId: { type: string, format: uuid }
+                      submission: { $ref: '#/components/schemas/CompletionRequest' }
+      responses:
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '207':
+          description: Per-item results (HTTP 207 Multi-Status)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  results:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        syncId: { type: string, format: uuid }
+                        status: { type: integer, description: HTTP status this item would have returned }
+                        body: { type: object, additionalProperties: true }
+
+  # ------------------------------------------------------------------ Billing
+  /services/{serviceId}/invoices:
+    parameters:
+      - $ref: '#/components/parameters/ServiceId'
+    post:
+      x-implementation: design-only
+      tags: [Billing]
+      operationId: generateInitialInvoice
+      summary: Generate the initial invoice from the service's terms snapshot (permission `invoice:create`)
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '201': { description: Created, content: { application/json: { schema: { $ref: '#/components/schemas/Invoice' } } } }
+        '409':
+          description: Initial invoice already exists (`INITIAL_INVOICE_EXISTS`)
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+  /invoices:
+    get:
+      x-implementation: design-only
+      tags: [Billing]
+      operationId: listInvoices
+      summary: List invoices in the caller's branches (permission `invoice:read`)
+      parameters:
+        - { name: serviceId, in: query, schema: { type: string, format: uuid } }
+        - { name: status, in: query, schema: { $ref: '#/components/schemas/InvoiceStatus' } }
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Size'
+      responses:
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '200':
+          description: Invoices
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/InvoicePage' }
+  /invoices/{invoiceId}:
+    parameters:
+      - { name: invoiceId, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      x-implementation: design-only
+      tags: [Billing]
+      operationId: getInvoice
+      summary: Get an invoice with its lines
+      responses:
+        '200': { description: Invoice, content: { application/json: { schema: { $ref: '#/components/schemas/Invoice' } } } }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /payments:
+    post:
+      x-implementation: design-only
+      tags: [Billing]
+      operationId: recordPayment
+      summary: Record a payment received by staff and allocate it (permission `payment:record`)
+      description: |
+        Idempotent on `Idempotency-Key`. Allocation (payment status + allocation rows + invoice paid amount + audit) is one transaction.
+        Without `invoiceId` the payment is allocated oldest-invoice-first (interim rule; see open question Q6).
+      parameters:
+        - { name: Idempotency-Key, in: header, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PaymentCreate' }
+            example:
+              customerId: 7d5f1c2e-3a4b-4c5d-8e9f-0a1b2c3d4e5f
+              invoiceId: e1f2a3b4-c5d6-4e7f-8a9b-0c1d2e3f4a5b
+              amount: { amount: "799.0000", currency: INR }
+              method: BANK_TRANSFER
+              reference: UTR-4821907733
+              receivedAt: 2026-12-02T08:10:00Z
+      responses:
+        '201':
+          description: Recorded and allocated
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Payment' }
+              example:
+                id: f3a4b5c6-d7e8-4f9a-8b0c-1d2e3f4a5b6c
+                paymentNumber: PAY-00000018
+                status: ALLOCATED
+                amount: { amount: "799.0000", currency: INR }
+                method: BANK_TRANSFER
+                allocations:
+                  - { invoiceId: e1f2a3b4-c5d6-4e7f-8a9b-0c1d2e3f4a5b, amount: "799.0000" }
+                receivedAt: 2026-12-02T08:10:00Z
+        '200':
+          description: "Replay of an earlier identical request (header `Idempotency-Replayed: true`); no second payment is created"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Payment' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422':
+          description: Idempotency key reused with a different body, currency mismatch, or amount exceeds the invoice balance
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+    get:
+      x-implementation: design-only
+      tags: [Billing]
+      operationId: listPayments
+      summary: List payments (keyset pagination; permission `payment:read`)
+      parameters:
+        - { name: customerId, in: query, schema: { type: string, format: uuid } }
+        - { name: cursor, in: query, schema: { type: string } }
+        - $ref: '#/components/parameters/Size'
+      responses:
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '200':
+          description: Payments
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PaymentCursorPage' }
+  /payments/{paymentId}:
+    parameters:
+      - { name: paymentId, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      x-implementation: design-only
+      tags: [Billing]
+      operationId: getPayment
+      summary: Get a payment with its allocations
+      responses:
+        '200': { description: Payment, content: { application/json: { schema: { $ref: '#/components/schemas/Payment' } } } }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /provider-callbacks/{provider}:
+    post:
+      x-implementation: design-only
+      tags: [Billing]
+      operationId: receiveProviderCallback
+      summary: Payment-provider notification (DESIGN — built as a stretch; authenticated by signature, not JWT)
+      description: |
+        1. Verify the HMAC signature (`X-Signature`) → `401` if invalid.
+        2. Create the payment row; the partial `UNIQUE (provider, provider_event_id)` index makes a duplicate delivery fail, which is acknowledged with `200` and **not processed again**.
+        3. Process in a transaction using a monotonic state machine; late/out-of-order events are logged and never move a terminal state backwards.
+        4. Acknowledge with `200` only after the event is durably stored.
+      security: []
+      parameters:
+        - { name: provider, in: path, required: true, schema: { type: string, maxLength: 40 } }
+        - { name: X-Signature, in: header, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [eventId, type]
+              properties:
+                eventId: { type: string, maxLength: 120 }
+                type: { type: string, example: payment.succeeded }
+              additionalProperties: true
+      responses:
+        '200': { description: Acknowledged (first delivery or duplicate) }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+
+  # ------------------------------------------------------------------ Audit
+  /audit-records:
+    get:
+      tags: [Audit]
+      operationId: listAuditRecords
+      summary: Read the audit trail for the caller's branches (permission `audit:read`; keyset pagination)
+      parameters:
+        - { name: entityType, in: query, schema: { type: string } }
+        - { name: entityId, in: query, schema: { type: string, format: uuid } }
+        - { name: actorId, in: query, schema: { type: string, format: uuid } }
+        - { name: from, in: query, schema: { type: string, format: date-time } }
+        - { name: to, in: query, schema: { type: string, format: date-time } }
+        - { name: cursor, in: query, schema: { type: string } }
+        - $ref: '#/components/parameters/Size'
+      responses:
+        '200':
+          description: Audit records, newest first
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AuditCursorPage' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: false
+      description: UUID chosen by the client; makes retries safe. Strongly recommended for every POST.
+      schema: { type: string, format: uuid }
+    IfMatch:
+      name: If-Match
+      in: header
+      required: true
+      description: The resource `version` last seen (quoted). A stale value returns 409.
+      schema: { type: string, example: '"3"' }
+    Page:
+      name: page
+      in: query
+      schema: { type: integer, minimum: 0, default: 0 }
+    Size:
+      name: size
+      in: query
+      schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+    CustomerId:
+      name: customerId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    ServiceId:
+      name: serviceId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    JobId:
+      name: jobId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+
+  responses:
+    BadRequest:
+      description: Malformed request or validation failure (`VALIDATION_FAILED`, with `errors[]`)
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+          example:
+            type: https://errors.example.test/validation-failed
+            title: Validation failed
+            status: 400
+            code: VALIDATION_FAILED
+            errors:
+              - { field: phone, message: must match E.164 format }
+            traceId: 4bf92f3577b34da6a3ce929d0e0e4736
+    Unauthorized:
+      description: Missing, expired or invalid credentials
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    Forbidden:
+      description: Authenticated but lacks the permission for this action
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    NotFound:
+      description: Not found — or not visible to the caller (outside their branches). The two cases are indistinguishable by design.
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    Conflict:
+      description: State conflict, stale `version` (`VERSION_CONFLICT`), duplicate business key, or a concurrent identical request (`REQUEST_IN_PROGRESS`)
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    Unprocessable:
+      description: Well-formed but violates a business rule (or `IDEMPOTENCY_KEY_REUSED`)
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    TooManyRequests:
+      description: Rate limit exceeded
+      headers:
+        Retry-After: { schema: { type: integer } }
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+
+  schemas:
+    Problem:
+      type: object
+      description: RFC 7807 problem details with a stable machine-readable `code`.
+      required: [title, status, code]
+      properties:
+        type: { type: string, format: uri }
+        title: { type: string }
+        status: { type: integer }
+        code: { type: string, example: VERSION_CONFLICT }
+        detail: { type: string }
+        traceId: { type: string }
+        reason: { type: string, description: Extra machine-readable reason (e.g. JOB_CANCELLED) }
+        failedChecks: { type: array, items: { type: string } }
+        submissionId: { type: string, format: uuid }
+        errors:
+          type: array
+          items:
+            type: object
+            properties:
+              field: { type: string }
+              message: { type: string }
+    PageInfo:
+      type: object
+      properties:
+        number: { type: integer }
+        size: { type: integer }
+        totalElements: { type: integer, format: int64 }
+        totalPages: { type: integer }
+    Money:
+      type: object
+      required: [amount, currency]
+      properties:
+        amount: { type: string, pattern: '^\d+(\.\d{1,4})?$', example: "799.0000" }
+        currency: { type: string, pattern: '^[A-Z]{3}$', example: INR }
+
+    # ---- auth
+    LoginRequest:
+      type: object
+      required: [email, password]
+      properties:
+        email: { type: string, format: email }
+        password: { type: string, minLength: 8, writeOnly: true }
+    TokenResponse:
+      type: object
+      properties:
+        accessToken: { type: string }
+        refreshToken: { type: string }
+        tokenType: { type: string, example: Bearer }
+        expiresInSeconds: { type: integer, example: 900 }
+    CurrentUser:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        fullName: { type: string }
+        grants:
+          type: array
+          items:
+            type: object
+            properties:
+              branchId: { type: string, format: uuid }
+              branchCode: { type: string }
+              branchName: { type: string }
+              role: { type: string }
+        permissions: { type: array, items: { type: string } }
+
+    # ---- customers
+    CustomerStatus: { type: string, enum: [ACTIVE, INACTIVE, BLOCKED] }
+    CustomerCreate:
+      type: object
+      required: [branchId, fullName, phone]
+      properties:
+        branchId: { type: string, format: uuid }
+        type: { type: string, enum: [INDIVIDUAL, BUSINESS], default: INDIVIDUAL }
+        fullName: { type: string, minLength: 2, maxLength: 200 }
+        email: { type: string, format: email, maxLength: 254 }
+        phone: { type: string, pattern: '^\+?[0-9]{8,15}$' }
+        address: { $ref: '#/components/schemas/AddressInput' }
+    CustomerUpdate:
+      type: object
+      properties:
+        fullName: { type: string, minLength: 2, maxLength: 200 }
+        email: { type: string, format: email }
+        phone: { type: string, pattern: '^\+?[0-9]{8,15}$' }
+        status: { $ref: '#/components/schemas/CustomerStatus' }
+    Customer:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        customerNumber: { type: string }
+        branchId: { type: string, format: uuid }
+        type: { type: string, enum: [INDIVIDUAL, BUSINESS] }
+        fullName: { type: string }
+        email: { type: string, format: email }
+        phone: { type: string, description: Masked for roles without full PII access }
+        status: { $ref: '#/components/schemas/CustomerStatus' }
+        version: { type: integer, format: int64 }
+        createdAt: { type: string, format: date-time }
+    CustomerPage:
+      type: object
+      properties:
+        content: { type: array, items: { $ref: '#/components/schemas/Customer' } }
+        page: { $ref: '#/components/schemas/PageInfo' }
+    AddressInput:
+      type: object
+      required: [label, line1, city, postalCode]
+      properties:
+        label: { type: string, maxLength: 60 }
+        line1: { type: string, maxLength: 200 }
+        line2: { type: string, maxLength: 200 }
+        city: { type: string, maxLength: 100 }
+        state: { type: string, maxLength: 100 }
+        postalCode: { type: string, maxLength: 20 }
+        country: { type: string, pattern: '^[A-Z]{2}$', default: IN }
+        latitude: { type: number, minimum: -90, maximum: 90 }
+        longitude: { type: number, minimum: -180, maximum: 180 }
+        accessNotes: { type: string, maxLength: 500 }
+    Address:
+      allOf:
+        - $ref: '#/components/schemas/AddressInput'
+        - type: object
+          properties:
+            id: { type: string, format: uuid }
+            customerId: { type: string, format: uuid }
+            status: { type: string, enum: [ACTIVE, INACTIVE] }
+            version: { type: integer, format: int64 }
+
+    # ---- plans
+    BillingPeriod: { type: string, enum: [MONTHLY, QUARTERLY, YEARLY] }
+    ServiceStatus: { type: string, enum: [PENDING, ACTIVE, SUSPENDED, CANCELLED] }
+    ServiceCreate:
+      type: object
+      required: [addressId, planId, planVersionNumber]
+      properties:
+        addressId: { type: string, format: uuid }
+        planId: { type: string, format: uuid }
+        planVersionNumber: { type: integer, minimum: 1 }
+    TermsSnapshot:
+      type: object
+      description: Copied from the plan version at purchase. Immutable except through an approved terms change.
+      properties:
+        planId: { type: string, format: uuid }
+        planVersionNumber: { type: integer }
+        price: { $ref: '#/components/schemas/Money' }
+        billingPeriod: { $ref: '#/components/schemas/BillingPeriod' }
+        contractMonths: { type: integer }
+        installationRequired: { type: boolean }
+        paymentRequired: { type: boolean }
+        benefits: { type: object, additionalProperties: true }
+    Service:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        serviceNumber: { type: string }
+        customerId: { type: string, format: uuid }
+        branchId: { type: string, format: uuid }
+        addressId: { type: string, format: uuid }
+        status: { $ref: '#/components/schemas/ServiceStatus' }
+        terms: { $ref: '#/components/schemas/TermsSnapshot' }
+        activatedAt: { type: string, format: date-time }
+        cancelledAt: { type: string, format: date-time }
+        version: { type: integer, format: int64 }
+    ServicePage:
+      type: object
+      properties:
+        content: { type: array, items: { $ref: '#/components/schemas/Service' } }
+        page: { $ref: '#/components/schemas/PageInfo' }
+    TermsChange:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        serviceId: { type: string, format: uuid }
+        fromPlanVersionNumber: { type: integer }
+        toPlanVersionNumber: { type: integer }
+        reason: { type: string }
+        effectiveDate: { type: string, format: date }
+        status: { type: string, enum: [REQUESTED, APPROVED, APPLIED, REJECTED] }
+        requestedBy: { type: string, format: uuid }
+        approvedBy: { type: string, format: uuid }
+    ActivationStatus:
+      type: object
+      properties:
+        serviceId: { type: string, format: uuid }
+        canActivate: { type: boolean }
+        checks:
+          type: array
+          items:
+            type: object
+            properties:
+              code: { type: string, enum: [INSTALLATION, PAYMENT] }
+              required: { type: boolean }
+              satisfied: { type: boolean }
+              overriddenBy: { type: [string, 'null'], format: uuid, description: Override id covering this check }
+    ActivationOverride:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        serviceId: { type: string, format: uuid }
+        checkCode: { type: string, enum: [INSTALLATION, PAYMENT] }
+        reason: { type: string }
+        status: { type: string, enum: [REQUESTED, APPROVED, REJECTED, EXPIRED, CONSUMED] }
+        requestedBy: { type: string, format: uuid }
+        approvedBy: { type: string, format: uuid }
+        expiresAt: { type: string, format: date-time }
+
+    # ---- installation
+    JobStatus: { type: string, enum: [SCHEDULED, ASSIGNED, IN_PROGRESS, COMPLETED, CANCELLED] }
+    InstallationJob:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        jobNumber: { type: string }
+        serviceId: { type: string, format: uuid }
+        customerId: { type: string, format: uuid }
+        branchId: { type: string, format: uuid }
+        status: { $ref: '#/components/schemas/JobStatus' }
+        assignedEngineerId: { type: string, format: uuid }
+        addressSnapshot: { $ref: '#/components/schemas/AddressInput' }
+        scheduledStart: { type: string, format: date-time }
+        scheduledEnd: { type: string, format: date-time }
+        completedAt: { type: string, format: date-time }
+        version: { type: integer, format: int64, description: Also used as `baseVersion` by the field app }
+    JobPage:
+      type: object
+      properties:
+        content: { type: array, items: { $ref: '#/components/schemas/InstallationJob' } }
+        page: { $ref: '#/components/schemas/PageInfo' }
+    MyJobsResponse:
+      type: object
+      properties:
+        serverTime: { type: string, format: date-time, description: Store and send as the next `updatedSince` }
+        content:
+          type: array
+          items:
+            allOf:
+              - $ref: '#/components/schemas/InstallationJob'
+              - type: object
+                properties:
+                  removed: { type: boolean, description: "true = tombstone: cancelled or no longer assigned to you; drop it locally" }
+        page: { $ref: '#/components/schemas/PageInfo' }
+    EvidenceSlotRequest:
+      type: object
+      required: [clientFileId, kind, contentType, sizeBytes]
+      properties:
+        clientFileId: { type: string, format: uuid }
+        kind: { type: string, enum: [PHOTO, SIGNATURE, DOCUMENT] }
+        contentType: { type: string, enum: [image/jpeg, image/png, application/pdf] }
+        sizeBytes: { type: integer, format: int64, minimum: 1, maximum: 10485760 }
+        sha256: { type: string, pattern: '^[0-9a-f]{64}$' }
+    EvidenceSlot:
+      type: object
+      properties:
+        evidenceId: { type: string, format: uuid }
+        clientFileId: { type: string, format: uuid }
+        status: { type: string, enum: [PENDING_UPLOAD, UPLOADED] }
+        uploadUrl: { type: string, format: uri, description: Pre-signed PUT URL (short-lived); absent once uploaded }
+        uploadUrlExpiresAt: { type: string, format: date-time }
+    Device:
+      type: object
+      required: [deviceType, serialNumber]
+      properties:
+        deviceType: { type: string, maxLength: 40 }
+        manufacturer: { type: string, maxLength: 80 }
+        model: { type: string, maxLength: 80 }
+        serialNumber: { type: string, minLength: 3, maxLength: 100 }
+        macAddress: { type: string, pattern: '^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$' }
+        action: { type: string, enum: [INSTALLED, REPLACED, REMOVED], default: INSTALLED }
+    Material:
+      type: object
+      required: [itemCode, quantity, unit]
+      properties:
+        itemCode: { type: string, maxLength: 60 }
+        description: { type: string, maxLength: 200 }
+        quantity: { type: number, exclusiveMinimum: 0 }
+        unit: { type: string, maxLength: 16 }
+    CompletionRequest:
+      type: object
+      required: [syncId, baseVersion, completedAtClient]
+      properties:
+        syncId: { type: string, format: uuid, description: Generated once on the device per submission }
+        baseVersion: { type: integer, format: int64, description: The job `version` the engineer last saw }
+        completedAtClient: { type: string, format: date-time }
+        notes: { type: string, maxLength: 2000 }
+        devices: { type: array, items: { $ref: '#/components/schemas/Device' }, maxItems: 50 }
+        materials: { type: array, items: { $ref: '#/components/schemas/Material' }, maxItems: 100 }
+        evidenceIds: { type: array, items: { type: string, format: uuid }, maxItems: 30 }
+    CompletionResult:
+      type: object
+      properties:
+        submissionId: { type: string, format: uuid }
+        status: { type: string, enum: [APPLIED, NEEDS_REVIEW, APPROVED, REJECTED] }
+        conflictReason: { type: string, enum: [JOB_CANCELLED, JOB_REASSIGNED, JOB_CHANGED, JOB_ALREADY_COMPLETED] }
+        jobStatus: { $ref: '#/components/schemas/JobStatus' }
+        jobVersion: { type: integer, format: int64 }
+        receivedAt: { type: string, format: date-time }
+
+    # ---- billing
+    InvoiceStatus: { type: string, enum: [ISSUED, PARTIALLY_PAID, PAID, CANCELLED] }
+    Invoice:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        invoiceNumber: { type: string }
+        serviceId: { type: string, format: uuid }
+        customerId: { type: string, format: uuid }
+        invoiceType: { type: string, enum: [INITIAL, RECURRING] }
+        status: { $ref: '#/components/schemas/InvoiceStatus' }
+        currency: { type: string }
+        totalAmount: { type: string }
+        paidAmount: { type: string }
+        issuedAt: { type: string, format: date-time }
+        dueDate: { type: string, format: date }
+    InvoicePage:
+      type: object
+      properties:
+        content: { type: array, items: { $ref: '#/components/schemas/Invoice' } }
+        page: { $ref: '#/components/schemas/PageInfo' }
+    PaymentCreate:
+      type: object
+      required: [customerId, amount, method, receivedAt]
+      properties:
+        customerId: { type: string, format: uuid }
+        invoiceId: { type: string, format: uuid, description: Optional; otherwise oldest-invoice-first }
+        amount: { $ref: '#/components/schemas/Money' }
+        method: { type: string, enum: [CASH, BANK_TRANSFER, CARD, ONLINE] }
+        reference: { type: string, maxLength: 100 }
+        receivedAt: { type: string, format: date-time }
+    Payment:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        paymentNumber: { type: string }
+        customerId: { type: string, format: uuid }
+        status: { type: string, enum: [RECORDED, PARTIALLY_ALLOCATED, ALLOCATED, REJECTED] }
+        amount: { $ref: '#/components/schemas/Money' }
+        method: { type: string }
+        reference: { type: string }
+        allocations:
+          type: array
+          items:
+            type: object
+            properties:
+              invoiceId: { type: string, format: uuid }
+              amount: { type: string }
+        receivedAt: { type: string, format: date-time }
+    PaymentCursorPage:
+      type: object
+      properties:
+        content: { type: array, items: { $ref: '#/components/schemas/Payment' } }
+        nextCursor: { type: [string, 'null'] }
+
+    # ---- audit
+    AuditRecord:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        occurredAt: { type: string, format: date-time }
+        actorId: { type: string, format: uuid }
+        actorRole: { type: string }
+        branchId: { type: string, format: uuid }
+        action: { type: string, example: installation.completion.conflict }
+        entityType: { type: string }
+        entityId: { type: string, format: uuid }
+        outcome: { type: string, enum: [SUCCESS, DENIED, FAILURE] }
+        summary: { type: object, additionalProperties: true }
+        traceId: { type: string }
+    AuditCursorPage:
+      type: object
+      properties:
+        content: { type: array, items: { $ref: '#/components/schemas/AuditRecord' } }
+        nextCursor: { type: [string, 'null'] }

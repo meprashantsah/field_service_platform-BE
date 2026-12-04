@@ -1,0 +1,32 @@
+%% Payment provider callback - duplicate, delayed and out-of-order handling (rule R2). Design only: not built in the submission.
+sequenceDiagram
+  autonumber
+  participant PP as Payment provider
+  participant API as Callback endpoint
+  participant DB as PostgreSQL
+  participant BIL as Billing (application service)
+
+  PP->>API: POST /provider-callbacks/{provider} (event E1, signature)
+  API->>API: verify HMAC signature
+  alt signature invalid
+    API-->>PP: 401 (nothing stored)
+  else valid
+    API->>BIL: handle(E1)
+    BIL->>DB: BEGIN
+    BIL->>DB: INSERT billing_payment (provider, provider_event_id=E1, RECORDED) ON CONFLICT DO NOTHING
+    alt duplicate delivery (row existed)
+      BIL->>DB: ROLLBACK (no side effects)
+      API-->>PP: 200 OK (acknowledged, not processed again)
+    else first delivery
+      BIL->>DB: SELECT payment FOR UPDATE (by provider reference)
+      alt event older than current payment state (e.g. SUCCESS after EXPIRED)
+        BIL->>DB: no state change, reason logged + audit
+      else valid forward transition
+        BIL->>DB: allocation rows, invoice paid_amount (CHECK <= total)
+        BIL->>DB: payment ALLOCATED + audit + PaymentAllocated event
+      end
+      BIL->>DB: COMMIT
+      API-->>PP: 200 OK
+    end
+  end
+  Note over PP,API: A concurrent duplicate hits the partial UNIQUE (provider, provider_event_id) index,<br/>so only one transaction can ever create the payment for an event.<br/>The raw payload is kept in the audit record. Acknowledge only after COMMIT.

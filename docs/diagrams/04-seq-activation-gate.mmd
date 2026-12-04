@@ -1,0 +1,34 @@
+%% Service activation gate and approved override (rule R4)
+sequenceDiagram
+  autonumber
+  actor Staff as Office staff
+  actor Mgr as Branch manager (different user)
+  participant API as Subscription API
+  participant SUB as Subscription (activation use case)
+  participant INS as InstallationFacade
+  participant BIL as BillingFacade
+  participant DB as PostgreSQL
+
+  Staff->>API: POST /services/S/activate
+  API->>SUB: activate(S)
+  SUB->>DB: BEGIN, then SELECT service S FOR UPDATE (branch-scoped)
+  SUB->>INS: isInstallationCompleted(S)
+  SUB->>BIL: isPaymentSatisfied(S)
+  SUB->>DB: load APPROVED, unexpired overrides for S
+  alt every required check passed or covered by an approved override
+    SUB->>DB: service -> ACTIVE (activated_at), mark used overrides CONSUMED, audit
+    SUB->>DB: COMMIT
+    API-->>Staff: 200 ACTIVE
+    SUB--)SUB: ServiceActivated event (after commit)
+  else a check failed
+    SUB->>DB: ROLLBACK
+    API-->>Staff: 409 {failedChecks: [PAYMENT]}
+  end
+
+  Note over Staff,Mgr: Override path
+  Staff->>API: POST /services/S/activation-overrides {check: PAYMENT, reason, expiresAt}
+  API->>DB: INSERT override REQUESTED (one open override per service+check)
+  Mgr->>API: POST /activation-overrides/O/approve
+  API->>DB: UPDATE ... approved_by = Mgr (CHECK approved_by <> requested_by), audit
+  Staff->>API: POST /services/S/activate (retry)
+  Note over SUB: the policy is re-evaluated inside the transaction, never trusted from an earlier request
