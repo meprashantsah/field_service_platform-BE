@@ -17,30 +17,40 @@ sequenceDiagram
 
   Note over Eng: back online
   loop each photo (retry-safe)
-    Eng->>API: POST /installation-jobs/J/evidence {client_file_id}
+    Eng->>API: POST /installation-jobs/J/evidence {client_file_id, content type, size}
     API->>DB: INSERT evidence (job_id, client_file_id) ON CONFLICT -> same row
-    API-->>Eng: pre-signed upload URL
+    API-->>Eng: 200 slot with pre-signed upload URL
     Eng->>S3: PUT file (pre-signed)
+    Eng->>API: POST /installation-jobs/J/evidence/{id}/uploaded {sha256}
+    API->>S3: stat the object and compute its SHA-256
+    API->>DB: evidence confirmed only if size, type and hash match
   end
 
-  Eng->>API: POST /installation-jobs/J/completions {sync_id=S1, base_version=3, ...}
+  Eng->>API: POST /installation-jobs/J/completions {sync_id=S1, base_version=3, evidence_ids, ...}
   API->>DB: BEGIN
-  API->>DB: INSERT submission (job_id, sync_id) ON CONFLICT DO NOTHING
+  API->>DB: SELECT job J FOR UPDATE (concurrent duplicates line up here)
+  API->>DB: SELECT submission WHERE (job_id, sync_id)
   alt row already existed (repeated sync)
-    API-->>Eng: stored result_snapshot (same status code and body)
+    alt same request fingerprint
+      API-->>Eng: stored result (200 + Idempotency-Replayed, or the same 409)
+    else different body, same sync_id
+      API-->>Eng: 409 SYNC_ID_REUSED
+    end
   else new submission
-    API->>DB: SELECT job J FOR UPDATE
     alt job ASSIGNED/IN_PROGRESS to me and version == base_version
       API->>DB: job -> COMPLETED, devices, materials, link evidence
       API->>DB: submission APPLIED + audit record
-      API-->>Eng: 200 APPLIED
     else cancelled / reassigned / changed since base_version
       API->>DB: submission NEEDS_REVIEW (reason JOB_CANCELLED), evidence kept, audit record
-      API-->>Eng: 409 NEEDS_REVIEW {reason}
     end
   end
   API->>DB: COMMIT
-  API--)Ofc: after commit: InstallationNeedsReview event -> notification
-  Ofc->>API: POST /installation-completions/{id}/resolve {approve|reject, note}
+  alt applied
+    API-->>Eng: 201 APPLIED
+  else parked (returned after the commit, so the stored work is kept)
+    API-->>Eng: 409 COMPLETION_NEEDS_REVIEW {submission, reason}
+  end
+  API--)Ofc: after commit: InstallationNeedsReview event
+  Ofc->>API: POST /installation-completions/{id}/resolve {APPROVE|REJECT, note}
   Eng->>API: retry S1 after a timeout
   API-->>Eng: same stored response, no second effect

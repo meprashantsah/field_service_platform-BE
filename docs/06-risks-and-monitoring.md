@@ -46,7 +46,19 @@ Three likely risks, each with why it is likely here, what to measure, when to al
 
 **Investigate.** `EXPLAIN (ANALYZE, BUFFERS)` on the slow query with a realistic branch; check the index list in [03-database.md](03-database.md); enable Hibernate statistics in a test to catch N+1; compare `size` vs latency to find deep-offset pagination → switch to keyset.
 
-**Already mitigated.** Indexes lead with `branch_id` and match the sorts; prefix-search indexes; DTO projections for list screens; page size capped at 100; keyset pagination for payments/audit; a seed script (a few thousand rows in Phase 05, 100k if time allows) is used to check query plans before release.
+**Already mitigated.** Indexes lead with `branch_id` and match the sorts; prefix-search indexes; DTO projections for list screens; page size capped at 100; keyset pagination for payments/audit.
+
+**Checked on 30,000 jobs (Phase 05).** `QueryPlanTest` fills `installation_job` (30,000 rows over 17 branches and 401 engineers), the assignment table (30,000) and the submissions (10,000) inside a transaction with foreign keys off, runs `ANALYZE`, and asserts the plans of the hot installation queries. It runs in CI.
+
+| Query | Plan | Time |
+|---|---|---|
+| Office job list (`branch_id IN`, status, sort by start) | bitmap scan on `ix_job_branch_status_start`, top-N sort | 0.6 ms |
+| Engineer first pull (assignee, branches, active statuses) | `BitmapAnd` of `ix_job_assignee_updated` and `ix_job_branch_status_start` | 0.5 ms |
+| Review queue (`NEEDS_REVIEW`) | partial index `ix_submission_review_queue` | 0.2 ms |
+| Engineer incremental pull, taken-away jobs | `ix_assignment_engineer_unassigned` | 0.1 ms |
+| Engineer incremental pull, changed jobs | `BitmapOr` of `ix_job_assignee_updated` and the primary key | 0.1 ms |
+
+The check found a real problem: the first form of the incremental pull (one query with `OR ... id IN (subquery)`) read **all 30,000 jobs on every sync** (a sequential scan, 7 ms, growing with the table) because PostgreSQL cannot use an index for an `OR` that contains a subquery. It now looks up the engineer's recently unassigned job ids first (indexed) and passes them as a list, so both halves of the `OR` use an index. The 100k-row seed and audit-list plans were not run (the audit table cannot be cleaned up by design); the customer and service lists are design only.
 
 ## Cross-cutting observability
 Actuator health/readiness (DB, storage), Micrometer → Prometheus/Grafana, JSON logs with `traceId` propagated into Problem Details, and an alert runbook per metric above. Business KPIs worth a dashboard: jobs completed/day, review-queue size and age, unallocated payments, services stuck in `PENDING` > N days.

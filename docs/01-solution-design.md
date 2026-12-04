@@ -30,7 +30,7 @@ Modules: `identity`, `branch`, `customer`, `catalog`, `subscription`, `installat
 ### Runtime view (see architecture diagram)
 - **Clients:** web operations panel (office staff) and a mobile-friendly field app (PWA with an offline queue).
 - **Backend:** REST API layer (Spring Security, idempotency filter, validation, RFC 7807 errors) → module application services → PostgreSQL.
-- **Object storage (S3-compatible, MinIO locally):** evidence photos/signatures; clients upload directly using **pre-signed URLs**, so large files never pass through the app.
+- **Object storage (S3-compatible, RustFS locally):** evidence photos/signatures; clients upload directly using **pre-signed URLs**, so large files never pass through the app.
 - **Background jobs:** `@Scheduled` tasks for idempotency-key cleanup, event retry, evidence-slot cleanup, stuck-event sweep.
 - **Queue:** in-process Spring Modulith events (with a persistent publication registry) now; **RabbitMQ** later via a transactional outbox, with no domain-code change.
 - **External services:** payment provider (design only, signed callbacks), email/SMS (stub).

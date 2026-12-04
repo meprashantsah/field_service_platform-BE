@@ -13,7 +13,7 @@ The assignment asks for **one** end-to-end workflow in a *small, working* implem
 | 02 | [Identity, branch scope & audit](phase-02-identity-branch-audit.md) | Login, roles, branch scoping (404), audit, idempotency, dev seed data | Done |
 | 03 | [Installation core](phase-03-installation-core.md) | Jobs: create / assign / reschedule / cancel, engineer job list with tombstones | Done |
 | 04 | [Completion & offline sync](phase-04-offline-completion-sync.md) | `sync_id` + version, devices/materials, evidence, conflict → review → resolve | Done |
-| 05 | [Field UI, deployment & final docs](phase-05-ui-deploy-docs.md) | Offline-capable field page, Dockerfile, CI, README, demo | Not started |
+| 05 | [Field UI, deployment & final docs](phase-05-ui-deploy-docs.md) | Field UI (React frontend), Dockerfile, CI, README, demo | Done |
 | – | [Later extensions](later-extensions.md) | Billing, activation, catalog/customer APIs, support, RabbitMQ — **not built** | Out of scope |
 
 Update **Status** as work progresses (`Not started` → `In progress` → `Done`).

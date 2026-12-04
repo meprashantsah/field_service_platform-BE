@@ -14,7 +14,8 @@ RUN ./gradlew --no-daemon bootJar \
 
 # ---- runtime stage -----------------------------------------------------------
 FROM eclipse-temurin:25-jre-alpine
-RUN addgroup -S app && adduser -S app -G app
+# Pull in fixes for the OS packages that are newer than the base image (Trivy flags them in CI).
+RUN apk upgrade --no-cache && addgroup -S app && adduser -S app -G app
 WORKDIR /app
 COPY --from=build /extracted/dependencies/ ./
 COPY --from=build /extracted/spring-boot-loader/ ./

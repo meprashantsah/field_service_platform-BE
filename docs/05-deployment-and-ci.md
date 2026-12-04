@@ -1,94 +1,44 @@
-# 05 — Deployment and CI outline
+# 05 — Deployment and CI
 
-Covers assignment section 4 (Dockerfile/Compose + simple CI outline). These are **outlines**: the real files are created in Phase 01 (Compose/skeleton CI) and finalised in Phase 05.
+Covers assignment section 4 (Dockerfile/Compose + simple CI). These are the real files in the repository, not outlines.
 
-## Local / demo deployment (Docker Compose)
-```yaml
-# docker-compose.yml (outline)
-services:
-  postgres:
-    image: postgres:16
-    environment: { POSTGRES_DB: fieldservice, POSTGRES_USER: app, POSTGRES_PASSWORD: ${DB_PASSWORD:-app} }
-    ports: ["5432:5432"]
-    volumes: [pgdata:/var/lib/postgresql/data]
-    healthcheck: { test: ["CMD-SHELL", "pg_isready -U app -d fieldservice"], interval: 5s, retries: 10 }
-  minio:                                  # S3-compatible evidence storage
-    image: minio/minio
-    command: server /data --console-address ":9001"
-    environment: { MINIO_ROOT_USER: ${S3_ACCESS_KEY:-minio}, MINIO_ROOT_PASSWORD: ${S3_SECRET_KEY:-minio12345} }
-    ports: ["9000:9000", "9001:9001"]
-    volumes: [miniodata:/data]
-  app:
-    build: .
-    depends_on: { postgres: { condition: service_healthy }, minio: { condition: service_started } }
-    environment:
-      SPRING_PROFILES_ACTIVE: local
-      DB_URL: jdbc:postgresql://postgres:5432/fieldservice
-      DB_USER: app
-      DB_PASSWORD: ${DB_PASSWORD:-app}
-      S3_ENDPOINT: http://minio:9000
-      JWT_SIGNING_KEY: ${JWT_SIGNING_KEY}          # required, no default
-    ports: ["8080:8080"]
-    healthcheck: { test: ["CMD", "wget", "-qO-", "http://localhost:8080/actuator/health/readiness"], interval: 10s, retries: 10 }
-  # rabbitmq: only if the RabbitMQ extension is built (development-phase/later-extensions.md)
-volumes: { pgdata: {}, miniodata: {} }
-```
-Flyway runs on application start and applies every module's migrations in version order.
+## Local / demo deployment (`docker-compose.yml`)
+`docker compose up -d` starts three services; every value comes from `.env` (copy `.env.example`, set `JWT_SECRET` and the two `STORAGE_*` keys).
 
-## Dockerfile outline (multi-stage, non-root)
-```dockerfile
-FROM gradle:jdk25 AS build              # JDK 25 toolchain image (verify tag when implementing)
-WORKDIR /src
-COPY . .
-RUN ./gradlew --no-daemon bootJar -x test
+| Service | Image | Notes |
+|---|---|---|
+| `postgres` | `postgres:17-alpine` | named volume, `pg_isready` health check, port `DB_PORT` |
+| `storage` | `rustfs/rustfs:1.0.7` | S3-compatible store for evidence photos (MinIO's image is no longer pullable); port 9000; same key pair as the app |
+| `app` | built from `Dockerfile` | waits for a healthy database; port `SERVER_PORT` → 8080 |
 
-FROM eclipse-temurin:25-jre             # JRE 25 (verify tag)
-RUN useradd --system --uid 10001 app
-USER app
-WORKDIR /app
-COPY --from=build /src/build/libs/*.jar app.jar
-EXPOSE 8080
-HEALTHCHECK --interval=30s CMD wget -qO- http://localhost:8080/actuator/health/liveness || exit 1
-ENTRYPOINT ["java", "-XX:MaxRAMPercentage=75", "-jar", "app.jar"]
-```
+`docker compose up -d postgres storage` plus `./gradlew bootRun` is the developer loop. `docker compose down -v` resets all data (demo data is reloaded when `DEV_SEED_ENABLED=true`). Flyway applies every migration at start. The frontend has its own compose file and is served by nginx (see its README); it forwards `/api` and photo uploads to this stack.
 
-## Configuration (12-factor, all via environment)
+## Dockerfile (multi-stage, non-root)
+Build stage `eclipse-temurin:25-jdk-alpine` runs `bootJar` (tests and lint run in CI, because tests need Docker) and extracts the layered jar. Runtime stage `eclipse-temurin:25-jre-alpine` runs `apk upgrade` (so OS fixes newer than the base image are in), then runs as an unprivileged `app` user, with a health check on `/actuator/health`. The image carries no secrets: everything is read from the environment at start.
+
+## Configuration (12-factor, environment only, no Spring profiles)
 | Variable | Purpose |
 |---|---|
-| `DB_URL`, `DB_USER`, `DB_PASSWORD` | PostgreSQL connection |
-| `JWT_SIGNING_KEY`, `JWT_ACCESS_TTL`, `JWT_REFRESH_TTL` | token signing/lifetimes |
-| `S3_ENDPOINT`, `S3_BUCKET`, `S3_ACCESS_KEY`, `S3_SECRET_KEY` | evidence storage |
-| `PROVIDER_HMAC_SECRET` | callback signature verification (stretch) |
-| `SPRING_PROFILES_ACTIVE` | `local` / `test` / `prod` |
-Secrets are never committed; `.env` is git-ignored; production uses a secret manager.
+| `DB_URL`, `DB_USER`, `DB_PASSWORD` (`DB_NAME`, `DB_PORT` for Compose) | PostgreSQL |
+| `JWT_SECRET` | signs login tokens (at least 32 characters, required) |
+| `SERVER_PORT` | host port of the app |
+| `DEV_SEED_ENABLED` | `true` loads demo branches, users and customers (local only) |
+| `STORAGE_ENDPOINT`, `STORAGE_PUBLIC_ENDPOINT`, `STORAGE_BUCKET`, `STORAGE_ACCESS_KEY`, `STORAGE_SECRET_KEY` | evidence storage; the public endpoint is what browsers use in signed links |
 
-## CI pipeline outline (GitHub Actions or equivalent)
-```yaml
-name: ci
-on: [push, pull_request]
-jobs:
-  build-test:
-    runs-on: ubuntu-latest                # Docker available for Testcontainers
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
-        with: { distribution: temurin, java-version: '25' }
-      - uses: gradle/actions/setup-gradle@v4        # caches Gradle
-      - name: Lint
-        run: ./gradlew spotlessCheck checkstyleMain checkstyleTest
-      - name: Build + unit/integration tests (Testcontainers PostgreSQL)
-        run: ./gradlew build              # includes Modulith verify() + ArchUnit + Flyway migration test
-      - name: Upload reports
-        if: always()
-        uses: actions/upload-artifact@v4
-        with: { name: reports, path: build/reports }
-      - name: Dependency vulnerability scan
-        run: ./gradlew dependencyCheckAnalyze      # or Dependabot / OSV scanner
-  docker-image:
-    needs: build-test
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - run: docker build -t fieldservice-backend:${{ github.sha }} .
-```
-Stages: **build → lint → test → security scan → image**. Pull requests must pass all stages; `main` additionally publishes the image. A SQL-level job can also run the migrations against an empty PostgreSQL and the constraint checks in `src/test/resources/db/`.
+Secrets are never committed; `.env` is git-ignored. In production they come from a secret manager and S3 works by changing the `STORAGE_*` values.
+
+## API documentation
+springdoc serves the live OpenAPI at `/v3/api-docs` and Swagger UI at `/swagger-ui.html`; both are public because they describe the API and contain no data (restrict them at the proxy in production). `docs/api/openapi.yaml` is the committed, example-rich contract, and `OpenApiConsistencyTest` fails the build if the two disagree: every route the code serves must be in the file, and every documented operation that is not built must be marked `x-implementation: design-only`.
+
+## CI (`.github/workflows/ci.yml`, GitHub Actions)
+Order: **lint → build and test → report upload → image → vulnerability scan**.
+
+1. `./gradlew spotlessCheck checkstyleMain checkstyleTest`
+2. `./gradlew build`: compile with warnings, all tests on real PostgreSQL and RustFS through Testcontainers (GitHub runners have Docker), Spring Modulith `verify()`, ArchUnit, Flyway on an empty database, the OpenAPI consistency test and the query-plan test
+3. upload `build/reports`
+4. `docker build`
+5. Trivy scans the built image (the jars and the OS packages) and fails the job on any **fixable HIGH or CRITICAL** finding
+
+Dependabot (`.github/dependabot.yml`) opens weekly pull requests for Gradle dependencies, Actions and base images. Pull requests must pass every step. Publishing the image is not set up (no registry in scope).
+
+A Trivy run on the first build flagged nine HIGH findings in the Alpine base packages (BusyBox, OpenSSL); the `apk upgrade` line in the Dockerfile cleared them, and the Java dependencies were clean.

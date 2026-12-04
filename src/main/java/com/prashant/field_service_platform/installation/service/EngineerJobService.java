@@ -5,6 +5,7 @@ import com.prashant.field_service_platform.installation.domain.JobStatus;
 import com.prashant.field_service_platform.installation.dto.JobResponse;
 import com.prashant.field_service_platform.installation.dto.MyJobsResponse;
 import com.prashant.field_service_platform.installation.repository.InstallationJobRepository;
+import com.prashant.field_service_platform.installation.repository.JobAssignmentRepository;
 import com.prashant.field_service_platform.shared.security.CurrentUser;
 import java.time.Clock;
 import java.time.Duration;
@@ -32,6 +33,7 @@ public class EngineerJobService {
   private static final Duration OVERLAP = Duration.ofSeconds(5);
 
   private final InstallationJobRepository jobs;
+  private final JobAssignmentRepository assignments;
   private final JobMapper mapper;
   private final Clock clock;
 
@@ -52,7 +54,12 @@ public class EngineerJobService {
                 branches,
                 EnumSet.of(JobStatus.ASSIGNED, JobStatus.IN_PROGRESS),
                 pageable)
-            : jobs.findChangedFor(user.userId(), branches, updatedSince, pageable);
+            : jobs.findChangedFor(
+                user.userId(),
+                branches,
+                updatedSince,
+                assignments.findJobIdsUnassignedSince(user.userId(), updatedSince),
+                pageable);
 
     List<JobResponse> items =
         result.getContent().stream().map(job -> mapper.toMyJob(job, user.userId())).toList();

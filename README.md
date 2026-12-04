@@ -1,8 +1,8 @@
 # Subscription & Field-Service Platform — Backend
 
-Backend for a multi-branch company that sells subscription services (e.g. broadband), installs them with field engineers, collects payments and activates the service. This repository currently contains the **complete design package** (documents, diagrams, SQL schema, API specification). The **implementation is built phase by phase** afterwards, see [`development-phase/`](development-phase/README.md).
+Backend for a multi-branch company that sells subscription services (e.g. broadband), installs them with field engineers, collects payments and activates the service. The assignment asks for **one** workflow in depth: this repository implements **Option B, installation completion with offline sync**, on top of login, branch scoping, audit and idempotency. Everything else (customers, plans, billing, activation, support, RabbitMQ) is **designed only**: documents, diagrams, SQL schema and API specification. A field web app (React, offline-capable) lives in the sibling [`../frontend`](../frontend/README.md) folder.
 
-> **Status:** design complete and validated (SQL applied and tested on PostgreSQL 17, OpenAPI linted, diagrams rendered). No application code yet — Phase 01 (project skeleton) is next. **Scope:** only Option B (installation completion + offline sync) is implemented, in 5 short phases; everything else is design only (see the table below).
+> **Status:** Phases 01–05 done. `./gradlew clean build` is green (compile, lint, 173 tests on real PostgreSQL and S3-compatible storage, Modulith and ArchUnit checks). The scripted demo passes against a fresh `docker compose up`. See [Implemented vs designed](#implemented-vs-designed) for exactly what is real.
 
 ## Where to find each deliverable
 
@@ -11,12 +11,13 @@ Backend for a multi-branch company that sells subscription services (e.g. broadb
 | Solution design, assumptions, modular-monolith decision, main workflow | [`docs/01-solution-design.md`](docs/01-solution-design.md) |
 | Six key edge cases — rules, how API/DB prevent mistakes, open business decisions | [`docs/02-edge-cases.md`](docs/02-edge-cases.md) |
 | Architecture diagram, ER diagram, workflow / sequence / state diagrams (editable source + PNG/PDF exports) | [`docs/diagrams/`](docs/diagrams/README.md) |
-| REST API specification (OpenAPI 3.1, with request/response examples) | [`docs/api/openapi.yaml`](docs/api/openapi.yaml) |
+| REST API specification (OpenAPI 3.1, with request/response examples; checked against the code by a test) | [`docs/api/openapi.yaml`](docs/api/openapi.yaml), live at `/swagger-ui.html` |
 | Database design + SQL migrations (PK/FK/constraints/indexes) | [`docs/03-database.md`](docs/03-database.md), [`src/main/resources/db/migration/`](src/main/resources/db/migration) |
 | Authentication, permissions, sensitive data, audit, test strategy | [`docs/04-security-and-quality.md`](docs/04-security-and-quality.md) |
-| Dockerfile / Compose / CI outline | [`docs/05-deployment-and-ci.md`](docs/05-deployment-and-ci.md) |
-| Three performance/reliability risks + monitoring | [`docs/06-risks-and-monitoring.md`](docs/06-risks-and-monitoring.md) |
+| Dockerfile / Compose / CI (the real files, with a vulnerability scan) | [`docs/05-deployment-and-ci.md`](docs/05-deployment-and-ci.md), [`Dockerfile`](Dockerfile), [`docker-compose.yml`](docker-compose.yml), [`.github/workflows/ci.yml`](.github/workflows/ci.yml) |
+| Three performance/reliability risks + monitoring (with query plans on 30,000 jobs) | [`docs/06-risks-and-monitoring.md`](docs/06-risks-and-monitoring.md) |
 | Offline sync protocol for the field app | [`docs/07-offline-sync-protocol.md`](docs/07-offline-sync-protocol.md) |
+| Demo guide and scripted run | [`docs/demo.md`](docs/demo.md), [`scripts/demo.ps1`](scripts/demo.ps1) |
 | Development plan, decisions, open questions | [`development-phase/`](development-phase/README.md) |
 | Engineering standards used by humans and AI tools | [`CLAUDE.md`](CLAUDE.md) |
 
@@ -24,19 +25,56 @@ Backend for a multi-branch company that sells subscription services (e.g. broadb
 
 - **Architecture:** modular monolith — one Spring Boot deployable, one PostgreSQL database, strict module boundaries (`identity`, `branch`, `customer`, `catalog`, `subscription`, `installation`, `billing`, `support`, `notification`, `audit`, plus a tiny `shared` kernel) enforced by Spring Modulith + ArchUnit. Modules talk through facades and domain events; each owns its tables and migrations. A transactional outbox prepares the later move to RabbitMQ.
 - **Core workflow:** register customer → create service on an immutable plan version → installation job → engineer completes (online or offline) → payment recorded and allocated → **activation gate** (installation + payment, or an approved, audited override) → service `ACTIVE`.
-- **Stack (decided):** Java 25, Spring Boot 4.2, Gradle (Groovy), Lombok, PostgreSQL 16+, Flyway, JWT, S3-compatible object storage (RustFS locally), Testcontainers.
+- **Stack:** Java 25, Spring Boot 4.2.0 (Hibernate 7.4, Spring Modulith 2.2.0), Gradle (Groovy), Lombok, PostgreSQL 17, Flyway 12.11, stateless JWT, springdoc 3.2.1, AWS SDK 2.59 for S3-compatible storage (RustFS 1.0.7 locally), Testcontainers 2.0, ArchUnit 1.5. Versions are pinned in `build.gradle`.
 - **Implementation target (Option B only):** installation completion with offline sync, conflict handling and evidence upload, on top of login, branch scoping, audit and idempotency. Billing, activation, plans, support and RabbitMQ are **designed but not built**; the payment-callback and activation-gate designs are documented and reflected in the schema.
 
 ### Implemented vs designed
 
 | Area | Status |
 |---|---|
-| Foundation, identity, branch scoping (404), audit, idempotency | Built (planned: Phases 01–02) |
-| Installation jobs, completion, offline sync, conflicts, evidence, field UI | Built (planned: Phases 03–05) |
-| Customers / services | Seeded data with read-only lookups; CRUD is design only |
-| Plans, activation gate and overrides, billing, payment callbacks, support, RabbitMQ | **Design only** (docs, diagrams, OpenAPI, SQL schema) |
+| Foundation, login and refresh tokens, roles and branch scoping (404), audit trail, idempotency keys | **Built and tested** |
+| Installation jobs (create, assign, reschedule, cancel), engineer job list with tombstones, office lookups | **Built and tested** |
+| Completion with devices, materials and evidence; `sync_id` + base version; conflict → review → resolve; batch sync; photo upload through signed URLs | **Built and tested** |
+| Field web app: offline queue, sync states, installable PWA; office panel with the review queue | **Built** in the [frontend](../frontend/README.md) (Vitest tests; the offline flow was tried live in a browser, not on a real phone) |
+| Customers and services | Seeded data with read-only lookups; create/update APIs are design only |
+| Plans, activation gate and overrides, billing, payment callbacks, support, notifications, RabbitMQ | **Design only** (docs, diagrams, OpenAPI marked `x-implementation: design-only`, SQL schema) |
 
-All migrations `V1`–`V11` are applied (`V10` is the job status guard trigger, `V11` adds the request fingerprint to completion submissions), so the whole schema exists; unbuilt tables are unused. Update this table as phases are completed.
+All migrations `V1`–`V11` are applied, so the whole schema exists; tables of unbuilt modules are simply unused. `docs/api/openapi.yaml` is checked against the running code by a test.
+
+## Run it
+
+Copy `.env.example` to `.env` and set `JWT_SECRET` (at least 32 random characters) and the two `STORAGE_*` keys (any values; the app and storage share them).
+
+```powershell
+docker compose up -d --build    # PostgreSQL + RustFS (photo storage) + app, with demo data
+```
+
+The API is then on `http://localhost:<SERVER_PORT>` (8080 by default). Swagger UI: `/swagger-ui.html`; health: `/actuator/health`. Start the field app from `../frontend` (see its README). For a developer loop run `docker compose up -d postgres storage` and `./gradlew bootRun` (IntelliJ: put the `.env` values in the run configuration).
+
+```powershell
+./gradlew clean build           # compile, lint, tests, architecture checks (Docker needed for Testcontainers)
+./gradlew spotlessApply         # auto-format
+./scripts/demo.ps1              # the four demo scenarios, checked (see docs/demo.md)
+```
+
+Evidence goes to an S3-compatible store. `STORAGE_PUBLIC_ENDPOINT` is the address the *browser* uses in signed upload links (default `http://localhost:9000`); `STORAGE_ENDPOINT` is the one the app uses. To use real S3, change the `STORAGE_*` values.
+
+### Demo accounts
+Every account uses the password `Demo@1234` (local demo data only, loaded when `DEV_SEED_ENABLED=true`).
+
+| Account | Role | Branches |
+|---|---|---|
+| `admin@example.test` | ADMIN (users, plans, audit; no customer data) | North, South |
+| `manager.north@example.test` | BRANCH_MANAGER | North |
+| `manager.south@example.test` | BRANCH_MANAGER | South |
+| `office.north@example.test` | OFFICE_STAFF | North |
+| `engineer1@example.test` | FIELD_ENGINEER | North, South |
+| `engineer2@example.test` | FIELD_ENGINEER | South |
+
+Log in with `POST /api/v1/auth/login`, send the token as `Authorization: Bearer <token>`, and see your grants at `GET /api/v1/me`.
+
+## Demo
+Four scenarios, all on one laptop (works with Wi-Fi off): complete a job with DevTools **Offline** and watch it sync after reconnecting; send the same submission again and get the original result; the office cancels a job while the engineer is offline, so the submission lands in review and the office resolves it; another branch's ID gives 404. Click-through steps and the scripted version are in [`docs/demo.md`](docs/demo.md).
 
 ## Main assumptions
 (complete list: [01 §1](docs/01-solution-design.md) and the assumption log in `development-phase/00-requirements-and-decisions.md`)
@@ -53,59 +91,43 @@ All migrations `V1`–`V11` are applied (`V10` is the job status guard trigger, 
 | Modular monolith instead of microservices | one transaction for money/state changes, simple deploy and demo, boundaries still enforced and extractable | scaling is per-application, discipline needed (tests enforce it) |
 | Constraints in the database (partial unique indexes, composite branch FKs, triggers) | invariants hold even if app code has a bug or races | more SQL to maintain; DB-level cross-module FKs coupled at schema level (documented exception) |
 | Strict offline conflict rule (any change → review) | nothing is silently applied or lost | some harmless submissions need a human look (Q4) |
+| One job-row lock decides a completion (not `INSERT ... ON CONFLICT`) | concurrent duplicates line up and the second replays the first's stored result | a job's completions are serialised (fine: one per job matters) |
 | Thin billing | effort goes into the offline/consistency showcase | no provider integration, refunds or invoicing cycles |
 | Hand-written mappers, no MapStruct | explicit, easy to debug | more boilerplate (can be added later) |
 
 ## Known limitations
-No application code yet. Most modules are design only (see Implemented vs designed); customer self-service, real payment gateway, inventory/equipment recovery, notifications delivery channels beyond in-app/email stubs, and multi-currency invoicing are out of scope. Dependency versions (Java 25 / Spring Boot 4.1 / Lombok) must be verified when Phase 01 starts. The OpenAPI file is a design baseline and will be reconciled with springdoc output in Phase 05 (design-only operations marked).
+- Most modules are design only (see Implemented vs designed). Customer self-service, a real payment gateway, inventory/equipment recovery, notification delivery and multi-currency invoicing are out of scope.
+- Staff users exist only from the demo seed (no user-management API yet); the permission matrix is fixed by migration `V3`.
+- The strict conflict rule sends any change since the engineer's version to manual review (Q4), including harmless ones.
+- Swagger UI and `/v3/api-docs` are public (they show the API shape, no data); restrict them at the proxy in production. Signed photo links last 15 minutes and `STORAGE_PUBLIC_ENDPOINT` must be reachable by the browser.
+- The query-plan check ran on 30,000 jobs, not 100,000, and covers the installation queries only (see `docs/06`).
+- Verified by tests, the scripted demo and a live browser run; **not** tried on a real phone, and the PWA install prompt was not checked.
+- The Draw.io files were generated by script and not opened in the Draw.io editor.
 
 ## Next improvements
-Build Phases 01–05 (see `development-phase/`); then the items in `development-phase/later-extensions.md` (customer/plan/subscription APIs, activation gate, billing, RabbitMQ), a payment-provider adapter with simulator, relaxed auto-resolution of harmless conflicts, partitioning of the audit table, and a customer portal.
+The items in `development-phase/later-extensions.md`: customer, plan and subscription APIs, the activation gate, billing with a payment-provider adapter and simulator, RabbitMQ behind the outbox, user management; then relaxed auto-resolution of harmless conflicts, a 100k-row load check, partitioning of the audit table, and a customer portal.
 
 ## Open questions (interim approach in brackets)
 Q1 payment rule for activation [full first invoice paid] · Q2 override rules [two people, scoped, expiry] · Q3 plan change for existing subscribers [next cycle, manager approval] · Q4 offline conflicts [manual review] · Q5 cross-branch work [one owner branch, multi-branch staff grants] · Q6 over/under/late payments [oldest first, credit] · Q7 cancel/reschedule rules [until completed] · Q8 self-service & payment provider [staff-only, none] · Q9 permission matrix [seeded matrix, review before submission]. Details in [`development-phase/00-requirements-and-decisions.md`](development-phase/00-requirements-and-decisions.md).
 
-## Running the project
-Copy `.env.example` to `.env` first and set `JWT_SECRET` (at least 32 random characters). `DEV_SEED_ENABLED=true` loads the demo data below on startup (safe to repeat; it skips if the data exists).
-
-```powershell
-docker compose up -d      # PostgreSQL + RustFS (evidence storage) + app
-./gradlew bootRun         # run locally (IntelliJ: add the .env values to the run configuration)
-./gradlew clean build     # compile, lint, tests (Docker required for Testcontainers)
-```
-
-Evidence files go to an S3-compatible store (RustFS in `docker-compose.yml`, port 9000). Set `STORAGE_ACCESS_KEY` and `STORAGE_SECRET_KEY` in `.env`: the app will not start without them, and the storage container uses the same pair. `STORAGE_PUBLIC_ENDPOINT` is the address the *browser* uses for signed upload links (default `http://localhost:9000`); `STORAGE_ENDPOINT` is the one the app uses.
-
-### Demo accounts
-Every account uses the password `Demo@1234` (local demo data only).
-
-| Account | Role | Branches |
-|---|---|---|
-| `admin@example.test` | ADMIN (users, plans, audit; no customer data) | North, South |
-| `manager.north@example.test` | BRANCH_MANAGER | North |
-| `manager.south@example.test` | BRANCH_MANAGER | South |
-| `office.north@example.test` | OFFICE_STAFF | North |
-| `engineer1@example.test` | FIELD_ENGINEER | North, South |
-| `engineer2@example.test` | FIELD_ENGINEER | South |
-
-Log in with `POST /api/v1/auth/login`, send the token as `Authorization: Bearer <token>`, and see your grants at `GET /api/v1/me`.
-
-## Demo plan
-Everything runs on the presenter's laptop (works with Wi-Fi off). Main demo: field web page in browser mobile-emulation, complete a job with DevTools **Offline** enabled, reconnect and watch it sync; then show a repeated submission and an office-cancelled job landing in review. Backup: scripted API run. Details: [Phase 05](development-phase/phase-05-ui-deploy-docs.md).
-
 ## AI tool usage
-- **Tool:** Claude Code (Anthropic) in a local session.
-- **Used for:** drafting the engineering-standards file and phase plan, the design documents, the SQL migrations, the OpenAPI specification, and the diagram sources/exports (Draw.io XML and Mermaid generated by script).
-- **Verification performed by running things:** migrations applied on a throwaway PostgreSQL 17 with 33 behavioural checks (immutability triggers, branch-guard FKs, duplicate-payment/completion constraints, four-eyes rule, audit append-only); OpenAPI linted with Redocly; every diagram rendered and inspected.
-- **Not yet verified:** no application code has been compiled or run; the Draw.io files were generated, not opened in the Draw.io editor.
-- The author reviews and must be able to explain and defend every part; update this section as implementation proceeds.
+- **Tool:** Claude Code (Anthropic), in local sessions on the author's laptop.
+- **Used for:** the engineering-standards file and phase plan, the design documents, SQL migrations, OpenAPI specification and diagrams (Draw.io XML and Mermaid generated by script); the application code and tests of Phases 01–05; the React field app in `../frontend`; the Dockerfile, Compose file, CI workflow and demo script.
+- **Verified by running things:** the full test suite against real PostgreSQL and an S3-compatible store (including multi-threaded duplicate submissions); Modulith and ArchUnit checks; the migrations on an empty database; the OpenAPI file against the live routes; query plans on 30,000 jobs (this found and fixed a sequential scan in the engineer's incremental pull); a Trivy scan of the image (this found nine OS-package findings, fixed by `apk upgrade`); the scripted demo against a fresh `docker compose up`; and the offline flow in a real browser.
+- **Not verified:** a real phone, the PWA install prompt, a 100k-row dataset, and the Draw.io files in the Draw.io editor.
+- The author reviews and must be able to explain and defend every part; the decisions and their reasons are in the assumption log of `development-phase/00-requirements-and-decisions.md`.
 
 ## Repository layout
 ```
 backend/
 ├── CLAUDE.md                     engineering standards (how code is written)
 ├── README.md                     this file
+├── Dockerfile, docker-compose.yml, .env.example, .github/   deployment and CI
+├── scripts/demo.ps1              scripted demo with checks
 ├── development-phase/            phases, decisions, open questions, assumption log
-├── docs/                         design docs 01–07, api/openapi.yaml, diagrams/ (+ exports/)
-└── src/main/resources/db/migration/   Flyway migrations V1–V11 (one per module, dependency order, then guards and fixes)
+├── docs/                         design docs 01–07, demo.md, api/openapi.yaml, diagrams/ (+ exports/)
+└── src/
+    ├── main/java/.../            modules: identity, branch, installation, audit, devseed + shared kernel
+    ├── main/resources/db/migration/   Flyway migrations V1–V11
+    └── test/                     unit, API, architecture, migration, OpenAPI and query-plan tests
 ```

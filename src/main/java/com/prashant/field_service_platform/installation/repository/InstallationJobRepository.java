@@ -59,8 +59,9 @@ public interface InstallationJobRepository
       Pageable pageable);
 
   /**
-   * Incremental pull: my jobs changed since a moment (including cancelled ones) plus jobs that were
-   * taken away from me since then.
+   * Incremental pull: my jobs changed since a moment (including cancelled ones) plus the jobs that
+   * were taken away from me since then ({@code takenAwayJobIds}, looked up by the caller so each
+   * half of the OR is an index lookup instead of a scan of every job).
    */
   @Query(
       """
@@ -68,13 +69,13 @@ public interface InstallationJobRepository
       where (j.assignedEngineerId = :engineerId
              and j.branchId in :branchIds
              and j.updatedAt > :since)
-         or ((j.assignedEngineerId is null or j.assignedEngineerId <> :engineerId)
-             and j.id in (select a.jobId from JobAssignment a
-                          where a.engineerId = :engineerId and a.unassignedAt > :since))
+         or (j.id in :takenAwayJobIds
+             and (j.assignedEngineerId is null or j.assignedEngineerId <> :engineerId))
       """)
   Page<InstallationJob> findChangedFor(
       @Param("engineerId") UUID engineerId,
       @Param("branchIds") Collection<UUID> branchIds,
       @Param("since") Instant since,
+      @Param("takenAwayJobIds") Collection<UUID> takenAwayJobIds,
       Pageable pageable);
 }

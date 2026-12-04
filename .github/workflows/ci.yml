@@ -19,5 +19,19 @@ jobs:
         run: ./gradlew spotlessCheck checkstyleMain checkstyleTest
       - name: Build and test
         run: ./gradlew build
+      - name: Upload test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: reports
+          path: build/reports
       - name: Build Docker image
         run: docker build -t field-service-platform:ci .
+      - name: Scan the image (jars and OS packages) for fixable HIGH/CRITICAL vulnerabilities
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: field-service-platform:ci
+          scanners: vuln
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: '1'

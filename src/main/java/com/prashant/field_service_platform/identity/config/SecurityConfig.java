@@ -74,6 +74,11 @@ class SecurityConfig {
                 .permitAll()
                 .requestMatchers("/actuator/health", "/actuator/health/**")
                 .permitAll()
+                // API docs describe the API only, no data; Swagger UI sends the Bearer token
+                // itself.
+                .requestMatchers(
+                    "/v3/api-docs", "/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html")
+                .permitAll()
                 .anyRequest()
                 .authenticated())
         .oauth2ResourceServer(oauth ->
