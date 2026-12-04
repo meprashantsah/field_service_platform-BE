@@ -36,7 +36,7 @@ Backend for a multi-branch company that sells subscription services (e.g. broadb
 | Customers / services | Seeded data with read-only lookups; CRUD is design only |
 | Plans, activation gate and overrides, billing, payment callbacks, support, RabbitMQ | **Design only** (docs, diagrams, OpenAPI, SQL schema) |
 
-All migrations `V1`–`V9` are applied, so the whole schema exists; unbuilt tables are unused. Update this table as phases are completed.
+All migrations `V1`–`V10` are applied (`V10` is the job status guard trigger), so the whole schema exists; unbuilt tables are unused. Update this table as phases are completed.
 
 ## Main assumptions
 (complete list: [01 §1](docs/01-solution-design.md) and the assumption log in `development-phase/00-requirements-and-decisions.md`)
@@ -105,5 +105,5 @@ backend/
 ├── README.md                     this file
 ├── development-phase/            phases, decisions, open questions, assumption log
 ├── docs/                         design docs 01–07, api/openapi.yaml, diagrams/ (+ exports/)
-└── src/main/resources/db/migration/   Flyway migrations V1–V9 (one per module, dependency order)
+└── src/main/resources/db/migration/   Flyway migrations V1–V10 (one per module, dependency order, then guards)
 ```

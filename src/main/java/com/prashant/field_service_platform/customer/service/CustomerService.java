@@ -10,6 +10,8 @@ import com.prashant.field_service_platform.customer.repository.ServiceAddressRep
 import com.prashant.field_service_platform.shared.error.NotFoundException;
 import com.prashant.field_service_platform.shared.security.BranchScopeSpecification;
 import com.prashant.field_service_platform.shared.security.CurrentUser;
+import java.util.Collection;
+import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
@@ -33,6 +35,22 @@ class CustomerService implements CustomerFacade {
         customers
             .findOne(visible(customerId))
             .orElseThrow(() -> new NotFoundException("CUSTOMER_NOT_FOUND", "Customer not found."));
+    return view(c);
+  }
+
+  @Override
+  public List<CustomerView> getCustomers(Collection<UUID> customerIds) {
+    if (customerIds.isEmpty()) {
+      return List.of();
+    }
+    Specification<Customer> byIds = (root, query, builder) -> root.get("id").in(customerIds);
+    Set<UUID> scope = CurrentUser.current().branchesWith(READ);
+    return customers.findAll(byIds.and(BranchScopeSpecification.inBranches(scope))).stream()
+        .map(CustomerService::view)
+        .toList();
+  }
+
+  private static CustomerView view(Customer c) {
     return new CustomerView(
         c.getId(),
         c.getCustomerNumber(),

@@ -20,7 +20,7 @@ Completion/sync/evidence (Phase 04), inventory, route optimisation, notification
 State-machine unit tests (every legal and illegal transition); create/assign/reschedule/cancel happy paths; validation failures; **duplicate create with same `Idempotency-Key` → one job**; second open job for the same service → `409`; stale `If-Match` → `409`; engineer cannot see unassigned or other-branch jobs (404); assigning an engineer outside the branch rejected; tombstone appears after cancel/reassign; list pagination and branch filtering.
 
 ## Definition of done
-- [ ] Illegal transitions impossible in code and (where possible) by DB constraint
-- [ ] Engineer sees cancelled/reassigned jobs as tombstones via `updatedSince`
-- [ ] All changes audited in the same transaction
-- [ ] OpenAPI examples match the real responses
+- [x] Illegal transitions impossible in code and (where possible) by DB constraint
+- [x] Engineer sees cancelled/reassigned jobs as tombstones via `updatedSince`
+- [x] All changes audited in the same transaction
+- [x] OpenAPI examples match the real responses

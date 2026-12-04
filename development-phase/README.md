@@ -9,9 +9,9 @@ The assignment asks for **one** end-to-end workflow in a *small, working* implem
 
 | # | Phase | Delivers | Status |
 |---|---|---|---|
-| 01 | [Foundation](phase-01-foundation.md) | Skeleton, Flyway `V1`–`V9`, Docker Compose, CI, module checks, error model | Not started |
+| 01 | [Foundation](phase-01-foundation.md) | Skeleton, Flyway `V1`–`V9`, Docker Compose, CI, module checks, error model | Done |
 | 02 | [Identity, branch scope & audit](phase-02-identity-branch-audit.md) | Login, roles, branch scoping (404), audit, idempotency, dev seed data | Done |
-| 03 | [Installation core](phase-03-installation-core.md) | Jobs: create / assign / reschedule / cancel, engineer job list with tombstones | Not started |
+| 03 | [Installation core](phase-03-installation-core.md) | Jobs: create / assign / reschedule / cancel, engineer job list with tombstones | Done |
 | 04 | [Completion & offline sync](phase-04-offline-completion-sync.md) | `sync_id` + version, devices/materials, evidence, conflict → review → resolve | Not started |
 | 05 | [Field UI, deployment & final docs](phase-05-ui-deploy-docs.md) | Offline-capable field page, Dockerfile, CI, README, demo | Not started |
 | – | [Later extensions](later-extensions.md) | Billing, activation, catalog/customer APIs, support, RabbitMQ — **not built** | Out of scope |

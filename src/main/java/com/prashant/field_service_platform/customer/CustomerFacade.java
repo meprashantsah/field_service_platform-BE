@@ -1,5 +1,7 @@
 package com.prashant.field_service_platform.customer;
 
+import java.util.Collection;
+import java.util.List;
 import java.util.UUID;
 
 /**
@@ -12,6 +14,9 @@ public interface CustomerFacade {
    * @throws com.prashant.field_service_platform.shared.error.NotFoundException if not visible
    */
   CustomerView getCustomer(UUID customerId);
+
+  /** Several customers at once; ids the caller cannot see are left out. */
+  List<CustomerView> getCustomers(Collection<UUID> customerIds);
 
   /**
    * @throws com.prashant.field_service_platform.shared.error.NotFoundException if not visible

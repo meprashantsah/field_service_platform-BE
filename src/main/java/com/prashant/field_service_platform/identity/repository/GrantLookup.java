@@ -1,8 +1,10 @@
 package com.prashant.field_service_platform.identity.repository;
 
+import com.prashant.field_service_platform.identity.UserView;
 import com.prashant.field_service_platform.shared.security.CurrentUser.BranchAccess;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -45,5 +47,24 @@ public class GrantLookup {
             branchId,
             new BranchAccess(Set.copyOf(branchRoles), Set.copyOf(permissions.get(branchId)))));
     return Map.copyOf(result);
+  }
+
+  /** Active users whose role in the branch carries the permission (a picker, so capped). */
+  public List<UserView> findUsersHolding(UUID branchId, String permission) {
+    return jdbc.sql(
+            """
+            SELECT DISTINCT u.id, u.full_name
+            FROM identity_user u
+            JOIN identity_user_branch_grant g ON g.user_id = u.id
+            JOIN identity_role_permission rp ON rp.role_id = g.role_id
+            WHERE g.branch_id = :branchId AND rp.permission_code = :permission
+              AND u.status = 'ACTIVE'
+            ORDER BY u.full_name, u.id
+            LIMIT 200
+            """)
+        .param("branchId", branchId)
+        .param("permission", permission)
+        .query((rs, row) -> new UserView(rs.getObject("id", UUID.class), rs.getString("full_name")))
+        .list();
   }
 }

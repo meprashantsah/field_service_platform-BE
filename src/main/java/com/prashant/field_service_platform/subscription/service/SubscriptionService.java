@@ -1,6 +1,8 @@
 package com.prashant.field_service_platform.subscription.service;
 
 import com.prashant.field_service_platform.shared.error.NotFoundException;
+import com.prashant.field_service_platform.shared.paging.PageQuery;
+import com.prashant.field_service_platform.shared.paging.PageResponse;
 import com.prashant.field_service_platform.shared.security.BranchScopeSpecification;
 import com.prashant.field_service_platform.shared.security.CurrentUser;
 import com.prashant.field_service_platform.subscription.ServiceView;
@@ -32,6 +34,19 @@ class SubscriptionService implements SubscriptionFacade {
         services
             .findOne(byId.and(BranchScopeSpecification.inBranches(scope)))
             .orElseThrow(() -> new NotFoundException("SERVICE_NOT_FOUND", "Service not found."));
+    return view(s);
+  }
+
+  @Override
+  public PageResponse<ServiceView> findServices(String status, PageQuery page) {
+    Specification<CustomerService> inStatus =
+        (root, query, builder) -> builder.equal(root.get("status"), status);
+    Specification<CustomerService> spec =
+        inStatus.and(BranchScopeSpecification.inBranches(CurrentUser.current().branchesWith(READ)));
+    return PageResponse.from(services.findAll(spec, page.toPageable()), SubscriptionService::view);
+  }
+
+  private static ServiceView view(CustomerService s) {
     return new ServiceView(
         s.getId(),
         s.getServiceNumber(),

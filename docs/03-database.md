@@ -3,7 +3,7 @@
 Covers assignment section 2 (ER diagram, SQL schema/migrations, duplicate and cross-branch prevention).
 
 - **Editable ER:** [`diagrams/er-diagram-core.drawio`](diagrams/er-diagram-core.drawio) (key entities). Exports: [PNG](diagrams/exports/er-diagram-core.png) / [PDF](diagrams/exports/er-diagram-core.pdf). All 25 tables are listed below.
-- **Migrations (Flyway):** one shared database, one folder `src/main/resources/db/migration/`, plain sequential versions `V<n>__<module>_<description>.sql`: `V1` shared, `V2` branch, `V3` identity, `V4` customer, `V5` catalog, `V6` subscription, `V7` installation, `V8` billing, `V9` audit. The order is the dependency order (later modules reference earlier tables). Each file only creates its own module's tables; the next migration is always highest number + 1.
+- **Migrations (Flyway):** one shared database, one folder `src/main/resources/db/migration/`, plain sequential versions `V<n>__<module>_<description>.sql`: `V1` shared, `V2` branch, `V3` identity, `V4` customer, `V5` catalog, `V6` subscription, `V7` installation, `V8` billing, `V9` audit, `V10` installation job guard (a trigger that rejects illegal `installation_job.status` moves, e.g. `COMPLETED` or `CANCELLED` back to anything). The order is the dependency order (later modules reference earlier tables). Each file only creates its own module's tables; the next migration is always highest number + 1.
 - **Validation done:** all 9 migrations apply cleanly on PostgreSQL 17 (25 tables) and 33 negative/behavioural checks pass (constraints, triggers, composite FKs, partial unique indexes).
 
 ## Table inventory (25 tables) — what each table is for
