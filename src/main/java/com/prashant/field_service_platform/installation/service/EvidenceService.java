@@ -3,7 +3,7 @@ package com.prashant.field_service_platform.installation.service;
 import com.prashant.field_service_platform.installation.domain.InstallationEvidence;
 import com.prashant.field_service_platform.installation.dto.EvidenceSlotRequest;
 import com.prashant.field_service_platform.installation.dto.EvidenceSlotResponse;
-import com.prashant.field_service_platform.installation.repository.EvidenceSlotStore;
+import com.prashant.field_service_platform.installation.dto.EvidenceUploadedRequest;
 import com.prashant.field_service_platform.installation.repository.InstallationEvidenceRepository;
 import com.prashant.field_service_platform.shared.audit.AuditEntry;
 import com.prashant.field_service_platform.shared.audit.AuditPort;
@@ -47,7 +47,6 @@ public class EvidenceService {
       String storageKey) {}
 
   private final JobAccess access;
-  private final EvidenceSlotStore slots;
   private final InstallationEvidenceRepository evidence;
   private final FileStorage storage;
   private final AuditPort audit;
@@ -68,16 +67,17 @@ public class EvidenceService {
                     "A job can hold at most " + MAX_FILES_PER_JOB + " evidence files.");
               }
               boolean created =
-                  slots.insertIfAbsent(
-                      jobId,
-                      branchId,
-                      request.clientFileId(),
-                      request.kind(),
-                      "evidence/" + branchId + "/" + jobId + "/" + UUID.randomUUID(),
-                      request.contentType(),
-                      request.sizeBytes(),
-                      user.userId(),
-                      clock.instant());
+                  evidence.insertIfAbsent(
+                          jobId,
+                          branchId,
+                          request.clientFileId(),
+                          request.kind().name(),
+                          "evidence/" + branchId + "/" + jobId + "/" + UUID.randomUUID(),
+                          request.contentType(),
+                          request.sizeBytes(),
+                          user.userId(),
+                          clock.instant())
+                      == 1;
               InstallationEvidence stored =
                   evidence.findByJobIdAndClientFileId(jobId, request.clientFileId()).orElseThrow();
               requireSameRequest(stored, request, user.userId());
@@ -100,7 +100,9 @@ public class EvidenceService {
    * Checks the stored file against what was promised (size, type) and the device's SHA-256, then
    * marks it uploaded. Safe to repeat.
    */
-  public EvidenceSlotResponse confirm(UUID jobId, UUID evidenceId, String sha256) {
+  public EvidenceSlotResponse confirm(
+      UUID jobId, UUID evidenceId, EvidenceUploadedRequest request) {
+    String sha256 = request.sha256();
     CurrentUser user = CurrentUser.current();
     Slot slot =
         Objects.requireNonNull(

@@ -1,129 +1,280 @@
 openapi: 3.1.0
 info:
-  title: Subscription & Field-Service Platform API
-  version: 1.0.0
-  license:
-    name: Proprietary (assignment submission)
   description: |
-    REST API for customers, services, installation jobs and payments.
+    REST API for customers, services, installation jobs and payments. Each operation is described on its controller; this file is exported from the running code (a test fails if they differ).
 
     **Conventions**
     - Base path `/api/v1`. JSON only. Timestamps are ISO-8601 UTC. Money is a decimal string plus an ISO-4217 currency.
-    - Authentication: `Authorization: Bearer <JWT>`. Every endpoint also checks a **permission** and the caller's **branch scope**.
-      A record outside the caller's branches returns **404** (never 403), so IDs cannot be probed.
-    - Retryable `POST`s accept an **`Idempotency-Key`** header (UUID). Same key + same body replays the first response
-      (header `Idempotency-Replayed: true`); same key + different body is `422 IDEMPOTENCY_KEY_REUSED`; a concurrent duplicate is `409 REQUEST_IN_PROGRESS`.
-    - Concurrency: mutable resources expose `version`; send it back in `If-Match` (or in the body where stated). A stale version is `409`.
-    - Lists are paginated: `page` (0-based), `size` (default 20, max 100), `sort` from an allow-list. Large append-only lists
-      (payments, audit) use keyset pagination: `cursor` + `size`.
+    - Authentication: `Authorization: Bearer <JWT>`. Every endpoint also checks a **permission** and the caller's **branch scope**. A record outside the caller's branches returns **404** (never 403), so IDs cannot be probed.
+    - Retryable `POST`s accept an **`Idempotency-Key`** header (UUID). Same key + same body replays the first response (header `Idempotency-Replayed: true`); same key + different body is `422 IDEMPOTENCY_KEY_REUSED`; a concurrent duplicate is `409 REQUEST_IN_PROGRESS`.
+    - Concurrency: mutable resources expose `version`; send it back in `If-Match`. A stale version is `409`.
+    - Lists are paginated: `page` (0-based), `size` (default 20, max 100). The audit list uses keyset pagination: `cursor` + `size`.
     - Errors use RFC 7807 `application/problem+json` with a stable `code` and a `traceId`.
-    - Status: reconciled with the code (a test fails the build if they disagree); the live springdoc output is at `/v3/api-docs` and Swagger UI at `/swagger-ui.html`. Operations marked `x-implementation: design-only` belong to modules that are designed but not built in the submission (customers, services, activation, billing); authentication, installation, evidence, offline sync and audit operations are implemented.
+    - Operations that are designed but not built (editing customers and addresses, service changes, activation, billing) are listed in `docs/api/planned-apis.md`.
+  license:
+    name: Proprietary (assignment submission)
+  title: Subscription & Field-Service Platform API
+  version: 1.0.0
 servers:
-  - url: http://localhost:8080/api/v1
-    description: Local development
+- description: Local
+  url: http://localhost:8080
 security:
-  - bearerAuth: []
-tags:
-  - name: Auth
-    description: Login, token refresh and current user
-  - name: Customers
-    description: Customer registration, search and service addresses
-  - name: Services
-    description: Customer services, terms snapshot, activation gate and overrides
-  - name: Installation
-    description: Installation jobs, offline completion sync and evidence
-  - name: Billing
-    description: Invoices, payments and provider callbacks
-  - name: Audit
-    description: Append-only audit trail
-
+- bearerAuth: []
 paths:
-  # ------------------------------------------------------------------ Auth
-  /auth/login:
-    post:
-      tags: [Auth]
-      operationId: login
-      summary: Exchange credentials for tokens
-      security: []
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: '#/components/schemas/LoginRequest' }
-            example: { email: engineer1@example.test, password: "<password>" }
+  /api/v1/audit-records:
+    get:
+      description: "Newest first, with keyset pagination: send the `nextCursor` of\
+        \ one page as `cursor` to get the next. Every filter only narrows the caller's\
+        \ scope."
+      operationId: listAuditRecords
+      parameters:
+      - in: query
+        name: entityType
+        required: false
+        schema:
+          type:
+          - string
+          - "null"
+      - in: query
+        name: entityId
+        required: false
+        schema:
+          type:
+          - string
+          - "null"
+          format: uuid
+      - in: query
+        name: actorId
+        required: false
+        schema:
+          type:
+          - string
+          - "null"
+          format: uuid
+      - in: query
+        name: from
+        required: false
+        schema:
+          type:
+          - string
+          - "null"
+          format: date-time
+      - in: query
+        name: to
+        required: false
+        schema:
+          type:
+          - string
+          - "null"
+          format: date-time
+      - in: query
+        name: cursor
+        required: false
+        schema:
+          type:
+          - string
+          - "null"
+      - in: query
+        name: size
+        required: false
+        schema:
+          type:
+          - integer
+          - "null"
+          format: int32
       responses:
-        '200':
-          description: Tokens issued
+        "200":
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/TokenResponse' }
-        '401': { $ref: '#/components/responses/Unauthorized' }
-        '423':
-          description: Account temporarily locked after repeated failures
+              schema:
+                $ref: "#/components/schemas/AuditPage"
+          description: "Audit records, newest first"
+        "400":
           content:
             application/problem+json:
-              schema: { $ref: '#/components/schemas/Problem' }
-        '429': { $ref: '#/components/responses/TooManyRequests' }
-  /auth/refresh:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Malformed request or validation failure (`VALIDATION_FAILED`,\
+            \ with `errors[]`)"
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Missing or invalid token
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: The caller lacks the permission for this operation
+      summary: Read the audit trail for the caller's branches (permission `audit:read`)
+      tags:
+      - Audit
+  /api/v1/auth/login:
     post:
-      tags: [Auth]
-      operationId: refreshToken
-      summary: Rotate the refresh token (the old one is revoked; reuse revokes the whole family)
-      security: []
+      description: Repeated failures lock the account for a while (`423`).
+      operationId: login
       requestBody:
+        content:
+          application/json:
+            example:
+              email: engineer1@example.test
+              password: <password>
+            schema:
+              $ref: "#/components/schemas/LoginRequest"
         required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TokenResponse"
+          description: Tokens issued
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Malformed request or validation failure (`VALIDATION_FAILED`,\
+            \ with `errors[]`)"
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Invalid email or password (`INVALID_CREDENTIALS`)
+        "423":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Account temporarily locked (`ACCOUNT_LOCKED`)
+      security: []
+      summary: Exchange credentials for tokens
+      tags:
+      - Auth
+  /api/v1/auth/logout:
+    post:
+      operationId: logout
+      responses:
+        "204":
+          description: Logged out
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Missing or invalid token
+      summary: Revoke all of the caller's refresh tokens
+      tags:
+      - Auth
+  /api/v1/auth/refresh:
+    post:
+      description: The old refresh token is revoked; presenting an old one again revokes
+        the whole family.
+      operationId: refreshToken
+      requestBody:
         content:
           application/json:
             schema:
-              type: object
-              required: [refreshToken]
-              properties:
-                refreshToken: { type: string }
-      responses:
-        '200':
-          description: New token pair
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/TokenResponse' }
-        '401': { $ref: '#/components/responses/Unauthorized' }
-  /auth/logout:
-    post:
-      tags: [Auth]
-      operationId: logout
-      summary: Revoke all of the caller's refresh tokens
-      responses:
-        '204': { description: Logged out }
-        '401': { $ref: '#/components/responses/Unauthorized' }
-  /me:
-    get:
-      tags: [Auth]
-      operationId: getCurrentUser
-      summary: Current user, permissions and allowed branches
-      responses:
-        '200':
-          description: Current user
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/CurrentUser' }
-        '401': { $ref: '#/components/responses/Unauthorized' }
-
-  # ------------------------------------------------------------------ Customers
-  /customers:
-    post:
-      x-implementation: design-only
-      tags: [Customers]
-      operationId: registerCustomer
-      summary: Register a customer (permission `customer:create`)
-      description: |
-        The branch is taken from the caller's grant, never trusted from a free-form field:
-        `branchId` must be one of the caller's branches, otherwise `404`.
-      parameters:
-        - $ref: '#/components/parameters/IdempotencyKey'
-      requestBody:
+              $ref: "#/components/schemas/RefreshRequest"
         required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TokenResponse"
+          description: New token pair
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Malformed request or validation failure (`VALIDATION_FAILED`,\
+            \ with `errors[]`)"
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Unknown, expired or reused refresh token"
+      security: []
+      summary: Rotate the refresh token
+      tags:
+      - Auth
+  /api/v1/customers:
+    get:
+      description: "Newest first, with each customer's addresses."
+      operationId: listCustomers
+      parameters:
+      - description: "Prefix match on name, phone or customer number (case-insensitive)"
+        in: query
+        name: q
+        required: false
+        schema:
+          type:
+          - string
+          - "null"
+      - in: query
+        name: page
+        required: false
+        schema:
+          type:
+          - integer
+          - "null"
+          format: int32
+      - in: query
+        name: size
+        required: false
+        schema:
+          type:
+          - integer
+          - "null"
+          format: int32
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PageResponseCustomerResponse"
+          description: A page of customers
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Malformed request or validation failure (`VALIDATION_FAILED`,\
+            \ with `errors[]`)"
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Missing or invalid token
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: The caller lacks the permission for this operation
+      summary: Search customers in the caller's branches (permission `customer:read`)
+      tags:
+      - Customers
+    post:
+      description: "`branchId` must be a branch where the caller may register customers,\
+        \ otherwise `404`. A phone number is unique within a branch (`409 CUSTOMER_PHONE_EXISTS`).\
+        \ The customer starts with no service: sell one with `POST /customers/{id}/services`."
+      operationId: registerCustomer
+      parameters:
+      - description: UUID chosen by the client; makes retries safe (same key and body
+          replays the first answer).
+        in: header
+        name: Idempotency-Key
+      requestBody:
         content:
           application/json:
-            schema: { $ref: '#/components/schemas/CustomerCreate' }
             example:
               branchId: 0b9a4c52-6f4e-4c61-9d0c-4a1c2f6a1b01
               type: INDIVIDUAL
@@ -136,890 +287,1116 @@ paths:
                 city: Pune
                 postalCode: "411001"
                 country: IN
-      responses:
-        '201':
-          description: Created
-          headers:
-            Location: { schema: { type: string }, description: URL of the new customer }
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/Customer' }
-              example:
-                id: 7d5f1c2e-3a4b-4c5d-8e9f-0a1b2c3d4e5f
-                customerNumber: CUS-00000042
-                branchId: 0b9a4c52-6f4e-4c61-9d0c-4a1c2f6a1b01
-                type: INDIVIDUAL
-                fullName: Asha Verma
-                email: asha.verma@example.test
-                phone: "+919800000001"
-                status: ACTIVE
-                version: 0
-                createdAt: 2026-12-02T09:30:00Z
-        '400': { $ref: '#/components/responses/BadRequest' }
-        '401': { $ref: '#/components/responses/Unauthorized' }
-        '403': { $ref: '#/components/responses/Forbidden' }
-        '404': { $ref: '#/components/responses/NotFound' }
-        '409':
-          description: Phone already registered in this branch (`CUSTOMER_PHONE_EXISTS`) or a concurrent duplicate request
-          content:
-            application/problem+json:
-              schema: { $ref: '#/components/schemas/Problem' }
-        '422': { $ref: '#/components/responses/Unprocessable' }
-    get:
-      x-implementation: design-only
-      tags: [Customers]
-      operationId: listCustomers
-      summary: Search customers in the caller's branches (permission `customer:read`)
-      parameters:
-        - { name: q, in: query, description: "Prefix match on name, phone or customer number", schema: { type: string, maxLength: 100 } }
-        - { name: status, in: query, schema: { $ref: '#/components/schemas/CustomerStatus' } }
-        - { name: branchId, in: query, description: "Can only narrow within the caller's branches", schema: { type: string, format: uuid } }
-        - $ref: '#/components/parameters/Page'
-        - $ref: '#/components/parameters/Size'
-        - { name: sort, in: query, description: "Allow-list: createdAt, fullName. Example: createdAt,desc", schema: { type: string, default: "createdAt,desc" } }
-      responses:
-        '200':
-          description: A page of customers
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/CustomerPage' }
-        '401': { $ref: '#/components/responses/Unauthorized' }
-        '403': { $ref: '#/components/responses/Forbidden' }
-  /customers/{customerId}:
-    parameters:
-      - $ref: '#/components/parameters/CustomerId'
-    get:
-      x-implementation: design-only
-      tags: [Customers]
-      operationId: getCustomer
-      summary: Get a customer (404 if outside the caller's branches)
-      responses:
-        '200':
-          description: Customer
-          headers:
-            ETag: { schema: { type: string }, description: "The version, quoted" }
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/Customer' }
-        '401': { $ref: '#/components/responses/Unauthorized' }
-        '404': { $ref: '#/components/responses/NotFound' }
-    patch:
-      x-implementation: design-only
-      tags: [Customers]
-      operationId: updateCustomer
-      summary: Update contact details (permission `customer:update`)
-      parameters:
-        - $ref: '#/components/parameters/IfMatch'
-      requestBody:
+            schema:
+              $ref: "#/components/schemas/RegisterCustomerRequest"
         required: true
-        content:
-          application/json:
-            schema: { $ref: '#/components/schemas/CustomerUpdate' }
       responses:
-        '200':
-          description: Updated
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/Customer' }
-        '400': { $ref: '#/components/responses/BadRequest' }
-        '404': { $ref: '#/components/responses/NotFound' }
-        '409': { $ref: '#/components/responses/Conflict' }
-        '422': { $ref: '#/components/responses/Unprocessable' }
-  /customers/{customerId}/addresses:
-    parameters:
-      - $ref: '#/components/parameters/CustomerId'
-    get:
-      x-implementation: design-only
-      tags: [Customers]
-      operationId: listAddresses
-      summary: List a customer's service addresses
-      responses:
-        '200':
-          description: Addresses
+        "201":
           content:
             application/json:
               schema:
-                type: array
-                items: { $ref: '#/components/schemas/Address' }
-        '404': { $ref: '#/components/responses/NotFound' }
-    post:
-      x-implementation: design-only
-      tags: [Customers]
-      operationId: addAddress
-      summary: Add a service/installation address (existing addresses are untouched)
-      parameters:
-        - $ref: '#/components/parameters/IdempotencyKey'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: '#/components/schemas/AddressInput' }
-      responses:
-        '201':
-          description: Created
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/Address' }
-        '400': { $ref: '#/components/responses/BadRequest' }
-        '404': { $ref: '#/components/responses/NotFound' }
-  /customers/{customerId}/addresses/{addressId}:
-    parameters:
-      - $ref: '#/components/parameters/CustomerId'
-      - { name: addressId, in: path, required: true, schema: { type: string, format: uuid } }
-    patch:
-      x-implementation: design-only
-      tags: [Customers]
-      operationId: updateAddress
-      summary: Edit one address. Existing services, jobs and invoices keep their own snapshots.
-      parameters:
-        - $ref: '#/components/parameters/IfMatch'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: '#/components/schemas/AddressInput' }
-      responses:
-        '200':
-          description: Updated
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/Address' }
-        '404':
-          description: Customer or address not found, or the address does not belong to this customer
+                $ref: "#/components/schemas/CustomerResponse"
+          description: Created; `Location` is the new customer's URL
+        "400":
           content:
             application/problem+json:
-              schema: { $ref: '#/components/schemas/Problem' }
-        '409': { $ref: '#/components/responses/Conflict' }
-
-  # ------------------------------------------------------------------ Services (design only)
-  /customers/{customerId}/services:
-    parameters:
-      - $ref: '#/components/parameters/CustomerId'
-    post:
-      x-implementation: design-only
-      tags: [Services]
-      operationId: createService
-      summary: Subscribe the customer to a plan version at one address (permission `service:create`)
-      description: |
-        The plan version's terms are **copied** into the service (`terms`). Later plan changes never alter this service.
-        Each service is independent of the customer's other services.
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Malformed request or validation failure (`VALIDATION_FAILED`,\
+            \ with `errors[]`)"
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Missing or invalid token
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: The caller lacks the permission for this operation
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Not found, or outside the caller's branches"
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Phone already registered in this branch (`CUSTOMER_PHONE_EXISTS`)
+            or a concurrent duplicate request
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Valid shape, but a business rule refuses it"
+      summary: Register a customer with their first address (permission `customer:create`)
+      tags:
+      - Customers
+  /api/v1/customers/{customerId}:
+    get:
+      description: A customer outside the caller's branches is `404`.
+      operationId: getCustomer
       parameters:
-        - $ref: '#/components/parameters/IdempotencyKey'
-      requestBody:
+      - in: path
+        name: customerId
         required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CustomerResponse"
+          description: The customer
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Missing or invalid token
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: The caller lacks the permission for this operation
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Not found, or outside the caller's branches"
+      summary: Get a customer with their addresses (permission `customer:read`)
+      tags:
+      - Customers
+  /api/v1/customers/{customerId}/addresses:
+    post:
+      description: Existing addresses are untouched.
+      operationId: addAddress
+      parameters:
+      - in: path
+        name: customerId
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - description: UUID chosen by the client; makes retries safe (same key and body
+          replays the first answer).
+        in: header
+        name: Idempotency-Key
+      requestBody:
         content:
           application/json:
-            schema: { $ref: '#/components/schemas/ServiceCreate' }
+            schema:
+              $ref: "#/components/schemas/AddressRequest"
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AddressResponse"
+          description: Created
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Malformed request or validation failure (`VALIDATION_FAILED`,\
+            \ with `errors[]`)"
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Missing or invalid token
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: The caller lacks the permission for this operation
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Not found, or outside the caller's branches"
+      summary: Add a service address (permission `customer:update`)
+      tags:
+      - Customers
+  /api/v1/customers/{customerId}/services:
+    get:
+      description: Newest first.
+      operationId: listCustomerServices
+      parameters:
+      - in: path
+        name: customerId
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - in: query
+        name: page
+        required: false
+        schema:
+          type:
+          - integer
+          - "null"
+          format: int32
+      - in: query
+        name: size
+        required: false
+        schema:
+          type:
+          - integer
+          - "null"
+          format: int32
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PageResponseServiceResponse"
+          description: A page of services
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Malformed request or validation failure (`VALIDATION_FAILED`,\
+            \ with `errors[]`)"
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Missing or invalid token
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: The caller lacks the permission for this operation
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Not found, or outside the caller's branches"
+      summary: List a customer's services (permission `service:read`)
+      tags:
+      - Services
+    post:
+      description: "The plan version's terms are **copied** into the service (`terms`).\
+        \ Later plan changes never alter this service. Each service is independent\
+        \ of the customer's other services. The new service starts `PENDING`. `404`\
+        \ when the customer, address or plan is not found (or not visible), or the\
+        \ address belongs to another customer; `409 PLAN_VERSION_NOT_AVAILABLE` when\
+        \ the plan version is not published."
+      operationId: createService
+      parameters:
+      - in: path
+        name: customerId
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - description: UUID chosen by the client; makes retries safe (same key and body
+          replays the first answer).
+        in: header
+        name: Idempotency-Key
+      requestBody:
+        content:
+          application/json:
             example:
               addressId: 5e6f7a8b-9c0d-4e1f-a2b3-c4d5e6f7a8b9
               planId: 1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d
               planVersionNumber: 2
+            schema:
+              $ref: "#/components/schemas/CreateServiceRequest"
+        required: true
       responses:
-        '201':
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ServiceResponse"
           description: Service created in status PENDING
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/Service' }
-              example:
-                id: 9c8b7a6d-5e4f-4a3b-9c2d-1e0f9a8b7c6d
-                serviceNumber: SVC-00000107
-                customerId: 7d5f1c2e-3a4b-4c5d-8e9f-0a1b2c3d4e5f
-                addressId: 5e6f7a8b-9c0d-4e1f-a2b3-c4d5e6f7a8b9
-                status: PENDING
-                terms:
-                  planId: 1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d
-                  planVersionNumber: 2
-                  price: { amount: "799.0000", currency: INR }
-                  billingPeriod: MONTHLY
-                  contractMonths: 12
-                  installationRequired: true
-                  paymentRequired: true
-                  benefits: { speedMbps: 100, dataCapGb: null }
-                version: 0
-        '400': { $ref: '#/components/responses/BadRequest' }
-        '404':
-          description: Customer, address or plan not found (or not visible), or the address belongs to another customer
+        "400":
           content:
             application/problem+json:
-              schema: { $ref: '#/components/schemas/Problem' }
-        '409':
-          description: Plan version is not PUBLISHED (`PLAN_VERSION_NOT_AVAILABLE`)
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Malformed request or validation failure (`VALIDATION_FAILED`,\
+            \ with `errors[]`)"
+        "401":
           content:
             application/problem+json:
-              schema: { $ref: '#/components/schemas/Problem' }
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Missing or invalid token
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: The caller lacks the permission for this operation
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Not found, or outside the caller's branches"
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: The plan version is not published (`PLAN_VERSION_NOT_AVAILABLE`)
+      summary: Subscribe the customer to a plan version at one address (permission
+        `service:create`)
+      tags:
+      - Services
+  /api/v1/installation-completions:
     get:
-      x-implementation: design-only
-      tags: [Services]
-      operationId: listCustomerServices
-      summary: List a customer's services
+      description: '`status` defaults to `NEEDS_REVIEW`.'
+      operationId: listCompletionReviewQueue
       parameters:
-        - $ref: '#/components/parameters/Page'
-        - $ref: '#/components/parameters/Size'
+      - in: query
+        name: status
+        required: false
+        schema:
+          type: string
+          default: NEEDS_REVIEW
+          enum:
+          - APPLIED
+          - NEEDS_REVIEW
+          - APPROVED
+          - REJECTED
+      - in: query
+        name: page
+        required: false
+        schema:
+          type:
+          - integer
+          - "null"
+          format: int32
+      - in: query
+        name: size
+        required: false
+        schema:
+          type:
+          - integer
+          - "null"
+          format: int32
       responses:
-        '200':
-          description: Services
+        "200":
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/ServicePage' }
-        '404': { $ref: '#/components/responses/NotFound' }
-  /services:
-    get:
-      x-implementation: design-only
-      tags: [Services]
-      operationId: listServices
-      summary: List services in the caller's branches
-      parameters:
-        - { name: status, in: query, schema: { $ref: '#/components/schemas/ServiceStatus' } }
-        - $ref: '#/components/parameters/Page'
-        - $ref: '#/components/parameters/Size'
-      responses:
-        '401': { $ref: '#/components/responses/Unauthorized' }
-        '200':
-          description: Services
+              schema:
+                $ref: "#/components/schemas/PageResponseCompletionDetail"
+          description: A page of submissions
+        "400":
           content:
-            application/json:
-              schema: { $ref: '#/components/schemas/ServicePage' }
-  /services/{serviceId}:
-    parameters:
-      - $ref: '#/components/parameters/ServiceId'
-    get:
-      x-implementation: design-only
-      tags: [Services]
-      operationId: getService
-      summary: Get a service
-      responses:
-        '200':
-          description: Service
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Malformed request or validation failure (`VALIDATION_FAILED`,\
+            \ with `errors[]`)"
+        "401":
           content:
-            application/json:
-              schema: { $ref: '#/components/schemas/Service' }
-        '404': { $ref: '#/components/responses/NotFound' }
-  /services/{serviceId}/suspend:
-    parameters:
-      - $ref: '#/components/parameters/ServiceId'
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Missing or invalid token
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: The caller lacks the permission for this operation
+      summary: "The review queue: submissions in your branches, oldest first (permission\
+        \ `installation:review`)"
+      tags:
+      - Installation
+  /api/v1/installation-completions/batch:
     post:
-      x-implementation: design-only
-      tags: [Services]
-      operationId: suspendService
-      summary: Suspend an ACTIVE service
-      parameters: [ { $ref: '#/components/parameters/IfMatch' } ]
-      responses:
-        '200': { description: Suspended, content: { application/json: { schema: { $ref: '#/components/schemas/Service' } } } }
-        '409': { $ref: '#/components/responses/Conflict' }
-  /services/{serviceId}/resume:
-    parameters:
-      - $ref: '#/components/parameters/ServiceId'
-    post:
-      x-implementation: design-only
-      tags: [Services]
-      operationId: resumeService
-      summary: Resume a SUSPENDED service
-      parameters: [ { $ref: '#/components/parameters/IfMatch' } ]
-      responses:
-        '200': { description: Resumed, content: { application/json: { schema: { $ref: '#/components/schemas/Service' } } } }
-        '409': { $ref: '#/components/responses/Conflict' }
-  /services/{serviceId}/cancel:
-    parameters:
-      - $ref: '#/components/parameters/ServiceId'
-    post:
-      x-implementation: design-only
-      tags: [Services]
-      operationId: cancelService
-      summary: Cancel a service (permission `service:cancel`)
-      parameters: [ { $ref: '#/components/parameters/IfMatch' } ]
+      description: "Items are handled one by one, in the order given, each in its\
+        \ own transaction, so one failing item never blocks the others. The response\
+        \ is always `207`; each result carries the status the single call would have\
+        \ returned (`201`, `200`, `409`, `404`, `422`, ...). Retrying the whole batch\
+        \ is safe: items already stored come back as `200`/`409` replays. At most\
+        \ 50 items. A malformed body (or more than 50 items) is a plain `400` for\
+        \ the whole request."
+      operationId: submitCompletionsBatch
       requestBody:
-        required: true
         content:
           application/json:
             schema:
-              type: object
-              required: [reason]
-              properties:
-                reason: { type: string, minLength: 3, maxLength: 500 }
-      responses:
-        '200': { description: Cancelled, content: { application/json: { schema: { $ref: '#/components/schemas/Service' } } } }
-        '409': { $ref: '#/components/responses/Conflict' }
-  /services/{serviceId}/terms-changes:
-    parameters:
-      - $ref: '#/components/parameters/ServiceId'
-    post:
-      x-implementation: design-only
-      tags: [Services]
-      operationId: requestTermsChange
-      summary: Request an explicit change of this service's terms (permission `service:terms-change:request`)
-      description: Without an approved change record a service's terms never move (rule R6).
-      parameters:
-        - $ref: '#/components/parameters/IdempotencyKey'
-      requestBody:
+              $ref: "#/components/schemas/BatchCompletionRequest"
         required: true
+      responses:
+        "207":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BatchCompletionResponse"
+          description: Per-item results (HTTP 207 Multi-Status)
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Malformed request or validation failure (`VALIDATION_FAILED`,\
+            \ with `errors[]`)"
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Missing or invalid token
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: The caller lacks the permission for this operation
+      summary: Submit several queued completions in one request (permission `installation:complete`)
+      tags:
+      - Installation
+  /api/v1/installation-completions/{submissionId}/resolve:
+    post:
+      description: "`APPROVE` applies the completion if the job can still be completed\
+        \ (the job becomes `COMPLETED`, its version moves, so the engineer sees it\
+        \ on the next pull); if not (for example it was cancelled meanwhile) it is\
+        \ `409 SUBMISSION_NOT_REVIEWABLE` and the submission stays in the queue. `REJECT`\
+        \ leaves the job unchanged. Either way the decision is audited. A submission\
+        \ can be decided once."
+      operationId: resolveCompletion
+      parameters:
+      - in: path
+        name: submissionId
+        required: true
+        schema:
+          type: string
+          format: uuid
+      requestBody:
         content:
           application/json:
+            example:
+              decision: APPROVE
+              note: Checked with the engineer by phone.
             schema:
-              type: object
-              required: [toPlanVersionNumber, reason, effectiveDate]
-              properties:
-                toPlanVersionNumber: { type: integer, minimum: 1 }
-                reason: { type: string, minLength: 3, maxLength: 500 }
-                effectiveDate: { type: string, format: date }
+              $ref: "#/components/schemas/ResolveRequest"
+        required: true
       responses:
-        '201': { description: Requested, content: { application/json: { schema: { $ref: '#/components/schemas/TermsChange' } } } }
-        '409': { $ref: '#/components/responses/Conflict' }
-  /terms-changes/{termsChangeId}/approve:
-    parameters:
-      - { name: termsChangeId, in: path, required: true, schema: { type: string, format: uuid } }
-    post:
-      x-implementation: design-only
-      tags: [Services]
-      operationId: approveTermsChange
-      summary: Approve and apply (permission `service:terms-change:approve`; approver must differ from requester)
-      responses:
-        '200': { description: Applied, content: { application/json: { schema: { $ref: '#/components/schemas/TermsChange' } } } }
-        '403': { $ref: '#/components/responses/Forbidden' }
-        '409': { $ref: '#/components/responses/Conflict' }
-  /services/{serviceId}/activation-status:
-    parameters:
-      - $ref: '#/components/parameters/ServiceId'
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CompletionDetail"
+          description: Resolved
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Malformed request or validation failure (`VALIDATION_FAILED`,\
+            \ with `errors[]`)"
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Missing or invalid token
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: The caller lacks the permission for this operation
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Not found, or outside the caller's branches"
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Already decided, or the job can no longer be completed (`SUBMISSION_NOT_REVIEWABLE`)"
+      summary: Office decision on a NEEDS_REVIEW submission (permission `installation:review`)
+      tags:
+      - Installation
+  /api/v1/installation-jobs:
     get:
-      x-implementation: design-only
-      tags: [Services]
-      operationId: getActivationStatus
-      summary: Which activation checks pass, fail or are covered by an override
+      description: "Sort by `createdAt` (default), `scheduledStart`, `status` or `jobNumber`;\
+        \ `desc` reverses an explicit sort. `scheduledTo` keeps jobs starting before\
+        \ that instant."
+      operationId: listInstallationJobs
+      parameters:
+      - in: query
+        name: status
+        required: false
+        schema:
+          type:
+          - string
+          - "null"
+          enum:
+          - SCHEDULED
+          - ASSIGNED
+          - IN_PROGRESS
+          - COMPLETED
+          - CANCELLED
+      - in: query
+        name: engineerId
+        required: false
+        schema:
+          type:
+          - string
+          - "null"
+          format: uuid
+      - in: query
+        name: customerId
+        required: false
+        schema:
+          type:
+          - string
+          - "null"
+          format: uuid
+      - in: query
+        name: scheduledFrom
+        required: false
+        schema:
+          type:
+          - string
+          - "null"
+          format: date-time
+      - in: query
+        name: scheduledTo
+        required: false
+        schema:
+          type:
+          - string
+          - "null"
+          format: date-time
+      - in: query
+        name: page
+        required: false
+        schema:
+          type:
+          - integer
+          - "null"
+          format: int32
+      - in: query
+        name: size
+        required: false
+        schema:
+          type:
+          - integer
+          - "null"
+          format: int32
+      - in: query
+        name: sort
+        required: false
+        schema:
+          type:
+          - string
+          - "null"
+      - in: query
+        name: desc
+        required: false
+        schema:
+          type:
+          - boolean
+          - "null"
       responses:
-        '401': { $ref: '#/components/responses/Unauthorized' }
-        '200':
-          description: Check results
+        "200":
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/ActivationStatus' }
-              example:
-                serviceId: 9c8b7a6d-5e4f-4a3b-9c2d-1e0f9a8b7c6d
-                canActivate: false
-                checks:
-                  - { code: INSTALLATION, required: true, satisfied: true, overriddenBy: null }
-                  - { code: PAYMENT, required: true, satisfied: false, overriddenBy: null }
-  /services/{serviceId}/activate:
-    parameters:
-      - $ref: '#/components/parameters/ServiceId'
-    post:
-      x-implementation: design-only
-      tags: [Services]
-      operationId: activateService
-      summary: Activate a service (permission `activation:request`)
-      description: |
-        Runs in one transaction that locks the service and **re-evaluates the activation policy**. Succeeds only when the required
-        installation and payment checks pass, or each failing check is covered by an APPROVED, unexpired override.
-      parameters:
-        - $ref: '#/components/parameters/IdempotencyKey'
-      responses:
-        '200':
-          description: Service is ACTIVE
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/Service' }
-        '404': { $ref: '#/components/responses/NotFound' }
-        '409':
-          description: Activation checks not satisfied (`ACTIVATION_CHECKS_FAILED`, with `failedChecks`)
+              schema:
+                $ref: "#/components/schemas/PageResponseJobResponse"
+          description: A page of jobs
+        "400":
           content:
             application/problem+json:
-              schema: { $ref: '#/components/schemas/Problem' }
-              example:
-                type: https://errors.example.test/activation-checks-failed
-                title: Activation checks not satisfied
-                status: 409
-                code: ACTIVATION_CHECKS_FAILED
-                detail: Payment has not been received for this service.
-                failedChecks: [PAYMENT]
-                traceId: 4bf92f3577b34da6a3ce929d0e0e4736
-  /services/{serviceId}/activation-overrides:
-    parameters:
-      - $ref: '#/components/parameters/ServiceId'
-    post:
-      x-implementation: design-only
-      tags: [Services]
-      operationId: requestActivationOverride
-      summary: Request an override for ONE check (permission `activation:override:request`)
-      parameters:
-        - $ref: '#/components/parameters/IdempotencyKey'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [checkCode, reason, expiresAt]
-              properties:
-                checkCode: { type: string, enum: [INSTALLATION, PAYMENT] }
-                reason: { type: string, minLength: 10, maxLength: 500 }
-                expiresAt: { type: string, format: date-time }
-      responses:
-        '201': { description: Requested, content: { application/json: { schema: { $ref: '#/components/schemas/ActivationOverride' } } } }
-        '409':
-          description: An open override already exists for this service and check (`OVERRIDE_ALREADY_OPEN`)
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Malformed request or validation failure (`VALIDATION_FAILED`,\
+            \ with `errors[]`)"
+        "401":
           content:
             application/problem+json:
-              schema: { $ref: '#/components/schemas/Problem' }
-  /activation-overrides/{overrideId}/approve:
-    parameters:
-      - { name: overrideId, in: path, required: true, schema: { type: string, format: uuid } }
-    post:
-      x-implementation: design-only
-      tags: [Services]
-      operationId: approveActivationOverride
-      summary: Approve (permission `activation:override:approve`; the approver can never be the requester)
-      responses:
-        '200': { description: Approved, content: { application/json: { schema: { $ref: '#/components/schemas/ActivationOverride' } } } }
-        '403':
-          description: Missing permission, or approver is the requester (`SELF_APPROVAL_NOT_ALLOWED`)
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Missing or invalid token
+        "403":
           content:
             application/problem+json:
-              schema: { $ref: '#/components/schemas/Problem' }
-        '409': { $ref: '#/components/responses/Conflict' }
-  /activation-overrides/{overrideId}/reject:
-    parameters:
-      - { name: overrideId, in: path, required: true, schema: { type: string, format: uuid } }
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: The caller lacks the permission for this operation
+      summary: List jobs in the caller's branches (permission `installation:read`)
+      tags:
+      - Installation
     post:
-      x-implementation: design-only
-      tags: [Services]
-      operationId: rejectActivationOverride
-      summary: Reject an override request
-      responses:
-        '401': { $ref: '#/components/responses/Unauthorized' }
-        '200': { description: Rejected, content: { application/json: { schema: { $ref: '#/components/schemas/ActivationOverride' } } } }
-
-  # ------------------------------------------------------------------ Installation (office)
-  /installation-jobs:
-    post:
-      tags: [Installation]
+      description: "The customer's address is **snapshotted** into the job at creation.\
+        \ The visit window is optional, but if one date is given both are required\
+        \ and the end must be after the start (`INVALID_SCHEDULE_WINDOW`). The response\
+        \ carries `Location` and an `ETag` holding the job version. A service that\
+        \ already has an open or completed job is `409 JOB_ALREADY_EXISTS`."
       operationId: createInstallationJob
-      summary: Create a job for a PENDING service (permission `installation:manage`)
-      description: |
-        The customer's address is **snapshotted** into the job at creation. The visit window is optional, but if one
-        date is given both are required and the end must be after the start (`INVALID_SCHEDULE_WINDOW`).
-        The response carries `Location` and an `ETag` holding the job version.
       parameters:
-        - $ref: '#/components/parameters/IdempotencyKey'
+      - description: UUID chosen by the client; makes retries safe (same key and body
+          replays the first answer).
+        in: header
+        name: Idempotency-Key
       requestBody:
-        required: true
         content:
           application/json:
-            schema:
-              type: object
-              required: [serviceId]
-              properties:
-                serviceId: { type: string, format: uuid }
-                scheduledStart: { type: string, format: date-time }
-                scheduledEnd: { type: string, format: date-time }
             example:
               serviceId: 7f3c1b2e-5d4a-4e6f-8a9b-0c1d2e3f4a5b
               scheduledStart: 2026-12-05T05:00:00Z
               scheduledEnd: 2026-12-05T07:00:00Z
+            schema:
+              $ref: "#/components/schemas/CreateJobRequest"
+        required: true
       responses:
-        '201':
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/JobResponse"
           description: Created (SCHEDULED)
-          headers:
-            Location: { schema: { type: string }, description: "/api/v1/installation-jobs/{id}" }
-            ETag: { schema: { type: string, example: '"0"' } }
+        "400":
           content:
-            application/json:
-              schema: { $ref: '#/components/schemas/InstallationJob' }
-              example:
-                id: 0193c1a2-7b3d-7e4f-9a1b-2c3d4e5f6a7b
-                jobNumber: JOB-00000001
-                serviceId: 7f3c1b2e-5d4a-4e6f-8a9b-0c1d2e3f4a5b
-                customerId: 3a4b5c6d-7e8f-4a1b-9c2d-3e4f5a6b7c8d
-                branchId: 9b8a7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d
-                status: SCHEDULED
-                addressSnapshot: { label: Home, line1: 12 Lake View Road, city: Delhi, postalCode: "110001", country: IN }
-                scheduledStart: 2026-12-05T05:00:00Z
-                scheduledEnd: 2026-12-05T07:00:00Z
-                version: 0
-        '400': { $ref: '#/components/responses/BadRequest' }
-        '403': { $ref: '#/components/responses/Forbidden' }
-        '404': { $ref: '#/components/responses/NotFound' }
-        '409':
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Malformed request or validation failure (`VALIDATION_FAILED`,\
+            \ with `errors[]`)"
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: The caller lacks the permission for this operation
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Not found, or outside the caller's branches"
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
           description: The service already has an open or completed job (`JOB_ALREADY_EXISTS`)
+        "422":
           content:
             application/problem+json:
-              schema: { $ref: '#/components/schemas/Problem' }
-        '422': { $ref: '#/components/responses/Unprocessable' }
-    get:
-      tags: [Installation]
-      operationId: listInstallationJobs
-      summary: List jobs in the caller's branches (permission `installation:read`)
-      parameters:
-        - { name: status, in: query, schema: { $ref: '#/components/schemas/JobStatus' } }
-        - { name: engineerId, in: query, schema: { type: string, format: uuid } }
-        - { name: scheduledFrom, in: query, schema: { type: string, format: date-time } }
-        - { name: scheduledTo, in: query, description: Jobs starting before this instant, schema: { type: string, format: date-time } }
-        - $ref: '#/components/parameters/Page'
-        - $ref: '#/components/parameters/Size'
-        - { name: sort, in: query, description: Sort field (default createdAt), schema: { type: string, enum: [createdAt, scheduledStart, status, jobNumber] } }
-        - { name: desc, in: query, description: Descending order (default true), schema: { type: boolean } }
-      responses:
-        '400': { $ref: '#/components/responses/BadRequest' }
-        '401': { $ref: '#/components/responses/Unauthorized' }
-        '403': { $ref: '#/components/responses/Forbidden' }
-        '200':
-          description: Jobs
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/JobPage' }
-              example:
-                items:
-                  - id: 0193c1a2-7b3d-7e4f-9a1b-2c3d4e5f6a7b
-                    jobNumber: JOB-00000001
-                    serviceId: 7f3c1b2e-5d4a-4e6f-8a9b-0c1d2e3f4a5b
-                    customerId: 3a4b5c6d-7e8f-4a1b-9c2d-3e4f5a6b7c8d
-                    branchId: 9b8a7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d
-                    status: ASSIGNED
-                    assignedEngineerId: 5c6d7e8f-9a1b-4c2d-8e3f-4a5b6c7d8e9f
-                    addressSnapshot: { label: Home, line1: 12 Lake View Road, city: Delhi, postalCode: "110001", country: IN }
-                    scheduledStart: 2026-12-05T05:00:00Z
-                    scheduledEnd: 2026-12-05T07:00:00Z
-                    version: 1
-                page: 0
-                size: 20
-                totalItems: 1
-                totalPages: 1
-  /installation-jobs/{jobId}:
-    parameters:
-      - $ref: '#/components/parameters/JobId'
-    get:
-      tags: [Installation]
-      operationId: getInstallationJob
-      summary: Job detail. Engineers can only see jobs assigned to them (anything else is 404). `ETag` holds the version.
-      responses:
-        '200':
-          description: Job
-          headers:
-            ETag: { schema: { type: string, example: '"1"' } }
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/InstallationJob' }
-        '404': { $ref: '#/components/responses/NotFound' }
-  /installation-jobs/{jobId}/assign:
-    parameters:
-      - $ref: '#/components/parameters/JobId'
-    post:
-      tags: [Installation]
-      operationId: assignInstallationJob
-      summary: Assign or reassign an engineer (bumps the job version; the previous engineer sees a tombstone on next pull)
-      parameters: [ { $ref: '#/components/parameters/IfMatch' } ]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [engineerId]
-              properties:
-                engineerId: { type: string, format: uuid }
-            example: { engineerId: 5c6d7e8f-9a1b-4c2d-8e3f-4a5b6c7d8e9f }
-      responses:
-        '200':
-          description: Assigned. Assigning the engineer who already holds the job changes nothing.
-          headers:
-            ETag: { schema: { type: string, example: '"1"' } }
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/InstallationJob' }
-        '400': { $ref: '#/components/responses/BadRequest' }
-        '403': { $ref: '#/components/responses/Forbidden' }
-        '404': { $ref: '#/components/responses/NotFound' }
-        '409': { $ref: '#/components/responses/Conflict' }
-        '422':
-          description: Engineer has no engineer grant in the job's branch (`ENGINEER_NOT_IN_BRANCH`)
-          content:
-            application/problem+json:
-              schema: { $ref: '#/components/schemas/Problem' }
-  /installation-jobs/{jobId}/reschedule:
-    parameters:
-      - $ref: '#/components/parameters/JobId'
-    post:
-      tags: [Installation]
-      operationId: rescheduleInstallationJob
-      summary: Change the visit window (bumps the version)
-      parameters: [ { $ref: '#/components/parameters/IfMatch' } ]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [scheduledStart, scheduledEnd]
-              properties:
-                scheduledStart: { type: string, format: date-time }
-                scheduledEnd: { type: string, format: date-time }
-            example: { scheduledStart: 2026-12-06T05:00:00Z, scheduledEnd: 2026-12-06T07:00:00Z }
-      responses:
-        '200': { description: Rescheduled (only SCHEDULED or ASSIGNED jobs), content: { application/json: { schema: { $ref: '#/components/schemas/InstallationJob' } } } }
-        '400': { $ref: '#/components/responses/BadRequest' }
-        '403': { $ref: '#/components/responses/Forbidden' }
-        '404': { $ref: '#/components/responses/NotFound' }
-        '409': { $ref: '#/components/responses/Conflict' }
-        '422': { $ref: '#/components/responses/Unprocessable' }
-  /installation-jobs/{jobId}/cancel:
-    parameters:
-      - $ref: '#/components/parameters/JobId'
-    post:
-      tags: [Installation]
-      operationId: cancelInstallationJob
-      summary: Cancel a job that is not COMPLETED
-      parameters: [ { $ref: '#/components/parameters/IfMatch' } ]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [reason]
-              properties:
-                reason: { type: string, minLength: 3, maxLength: 500 }
-            example: { reason: Customer cancelled the order }
-      responses:
-        '200': { description: Cancelled; the open assignment is closed and the engineer sees a tombstone, content: { application/json: { schema: { $ref: '#/components/schemas/InstallationJob' } } } }
-        '400': { $ref: '#/components/responses/BadRequest' }
-        '403': { $ref: '#/components/responses/Forbidden' }
-        '404': { $ref: '#/components/responses/NotFound' }
-        '409': { $ref: '#/components/responses/Conflict' }
-
-  /installation-lookups/pending-services:
-    get:
-      tags: [Installation]
-      operationId: listPendingServicesForInstallation
-      summary: Services waiting for installation, for the create-job picker (permission `installation:manage`)
-      description: |
-        PENDING services in the caller's branches, ordered by service number. `hasJob` is true when the service
-        already has a job that is not cancelled (creating another would return `JOB_ALREADY_EXISTS`).
-      parameters:
-        - $ref: '#/components/parameters/Page'
-        - $ref: '#/components/parameters/Size'
-      responses:
-        '400': { $ref: '#/components/responses/BadRequest' }
-        '401': { $ref: '#/components/responses/Unauthorized' }
-        '403': { $ref: '#/components/responses/Forbidden' }
-        '200':
-          description: Pending services
-          content:
-            application/json:
               schema:
-                type: object
-                properties:
-                  items:
-                    type: array
-                    items:
-                      type: object
-                      properties:
-                        serviceId: { type: string, format: uuid }
-                        serviceNumber: { type: string }
-                        branchId: { type: string, format: uuid }
-                        customerName: { type: string }
-                        hasJob: { type: boolean }
-                  page: { type: integer }
-                  size: { type: integer }
-                  totalItems: { type: integer, format: int64 }
-                  totalPages: { type: integer }
-              example:
-                items:
-                  - serviceId: 7f3c1b2e-5d4a-4e6f-8a9b-0c1d2e3f4a5b
-                    serviceNumber: SVC-00000001
-                    branchId: 9b8a7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d
-                    customerName: Anita Sharma
-                    hasJob: false
-                page: 0
-                size: 20
-                totalItems: 1
-                totalPages: 1
-  /installation-lookups/engineers:
+                $ref: "#/components/schemas/Problem"
+          description: "Valid shape, but a business rule refuses it"
+      summary: Create a job for a PENDING service (permission `installation:manage`)
+      tags:
+      - Installation
+  /api/v1/installation-jobs/mine:
     get:
-      tags: [Installation]
-      operationId: listEngineersForBranch
-      summary: Engineers who can be assigned in a branch, for the assign picker (permission `installation:manage`)
-      description: Active users holding `installation:complete` in the branch, by name (at most 200). A branch the caller cannot manage is `404`.
-      parameters:
-        - { name: branchId, in: query, required: true, schema: { type: string, format: uuid } }
-      responses:
-        '400': { $ref: '#/components/responses/BadRequest' }
-        '401': { $ref: '#/components/responses/Unauthorized' }
-        '403': { $ref: '#/components/responses/Forbidden' }
-        '404': { $ref: '#/components/responses/NotFound' }
-        '200':
-          description: Engineers
-          content:
-            application/json:
-              schema:
-                type: array
-                items:
-                  type: object
-                  properties:
-                    id: { type: string, format: uuid }
-                    fullName: { type: string }
-              example:
-                - { id: 5c6d7e8f-9a1b-4c2d-8e3f-4a5b6c7d8e9f, fullName: Esha Engineer }
-
-  # ------------------------------------------------------------------ Installation (field)
-  /engineer/installation-jobs:
-    get:
-      tags: [Installation]
+      description: "Without `updatedSince` (first pull) returns the caller's ASSIGNED\
+        \ and IN_PROGRESS jobs. With it, returns every job of theirs changed since\
+        \ then, plus **tombstones** for jobs cancelled or reassigned away. A tombstone\
+        \ has only `id`, `jobNumber`, `status`, `version` and `removed: true` (no\
+        \ address). The app stores the returned `serverTime` and sends it as the next\
+        \ `updatedSince`; it is a few seconds behind the real clock so nothing is\
+        \ missed."
       operationId: listMyInstallationJobs
-      summary: Jobs assigned to me — supports incremental pull for offline use (permission `installation:read-assigned`)
-      description: |
-        Without `updatedSince` (first pull) returns the caller's ASSIGNED and IN_PROGRESS jobs. With it, returns every job
-        of theirs changed since then, plus **tombstones** for jobs cancelled or reassigned away. A tombstone has only
-        `id`, `jobNumber`, `status`, `version` and `removed: true` (no address). The app stores the returned `serverTime`
-        and sends it as the next `updatedSince`; it is a few seconds behind the real clock so nothing is missed.
       parameters:
-        - { name: updatedSince, in: query, description: Return only changes after this instant, schema: { type: string, format: date-time } }
-        - $ref: '#/components/parameters/Page'
-        - $ref: '#/components/parameters/Size'
+      - description: Return only changes after this instant
+        in: query
+        name: updatedSince
+        required: false
+        schema:
+          type:
+          - string
+          - "null"
+          format: date-time
+      - in: query
+        name: page
+        required: false
+        schema:
+          type:
+          - integer
+          - "null"
+          format: int32
+      - in: query
+        name: size
+        required: false
+        schema:
+          type:
+          - integer
+          - "null"
+          format: int32
       responses:
-        '401': { $ref: '#/components/responses/Unauthorized' }
-        '200':
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MyJobsResponse"
           description: My jobs and tombstones
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Malformed request or validation failure (`VALIDATION_FAILED`,\
+            \ with `errors[]`)"
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Missing or invalid token
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: The caller lacks the permission for this operation
+      summary: "Jobs assigned to me, for incremental pull (permission `installation:read-assigned`)"
+      tags:
+      - Installation
+  /api/v1/installation-jobs/mine/history:
+    get:
+      description: "The caller's COMPLETED and CANCELLED jobs. Completed jobs carry\
+        \ their address and visit window; a cancelled job is a bare entry (`id`, `jobNumber`,\
+        \ `status`, `version`, `removed: true`), as in the pull. Read online, not\
+        \ stored on the device."
+      operationId: listMyJobHistory
+      parameters:
+      - in: query
+        name: page
+        required: false
+        schema:
+          type:
+          - integer
+          - "null"
+          format: int32
+      - in: query
+        name: size
+        required: false
+        schema:
+          type:
+          - integer
+          - "null"
+          format: int32
+      responses:
+        "200":
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/MyJobsResponse' }
-              example:
-                serverTime: 2026-12-02T10:15:00Z
-                items:
-                  - id: c1d2e3f4-a5b6-4c7d-8e9f-a0b1c2d3e4f5
-                    jobNumber: JOB-00000031
-                    status: ASSIGNED
-                    version: 3
-                    removed: false
-                    addressSnapshot: { label: Home, line1: 12 Lake View Road, city: Pune, postalCode: "411001", country: IN }
-                    scheduledStart: 2026-12-03T05:30:00Z
-                    scheduledEnd: 2026-12-03T07:30:00Z
-                  - id: d2e3f4a5-b6c7-4d8e-9fa0-b1c2d3e4f5a6
-                    jobNumber: JOB-00000029
-                    status: CANCELLED
-                    version: 5
-                    removed: true
-                page: 0
-                size: 20
-                totalItems: 2
-                totalPages: 1
-  /installation-jobs/{jobId}/evidence:
-    parameters:
-      - $ref: '#/components/parameters/JobId'
-    post:
-      tags: [Installation]
-      operationId: createEvidenceSlot
-      summary: Register an evidence file and get a signed upload URL (idempotent per `clientFileId`; permission `installation:complete`)
-      description: |
-        Only an engineer who holds the job, or held it, may register files for it. The file itself is then uploaded straight
-        to object storage with `PUT` to `uploadUrl`, sending the `uploadHeaders` (the `Content-Type` is part of the signature).
-        Calling this again with the same `clientFileId` and the same description returns the same slot with a fresh link,
-        so an offline retry never makes a duplicate; the same id with a different description is `409 CLIENT_FILE_ID_REUSED`.
-        A job holds at most 50 files. Slots never confirmed are removed after 24 hours.
-      requestBody:
+              schema:
+                $ref: "#/components/schemas/PageResponseJobResponse"
+          description: One page of finished jobs
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Malformed request or validation failure (`VALIDATION_FAILED`,\
+            \ with `errors[]`)"
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Missing or invalid token
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: The caller lacks the permission for this operation
+      summary: "My finished jobs, newest first (permission `installation:read-assigned`)"
+      tags:
+      - Installation
+  /api/v1/installation-jobs/pending-services:
+    get:
+      description: "For the create-job picker: PENDING services in the caller's branches,\
+        \ ordered by service number. `hasJob` is true when the service already has\
+        \ a job that is not cancelled (creating another would return `JOB_ALREADY_EXISTS`)."
+      operationId: listPendingServicesForInstallation
+      parameters:
+      - in: query
+        name: page
+        required: false
+        schema:
+          type:
+          - integer
+          - "null"
+          format: int32
+      - in: query
+        name: size
+        required: false
+        schema:
+          type:
+          - integer
+          - "null"
+          format: int32
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PageResponsePendingServiceResponse"
+          description: A page of pending services
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Malformed request or validation failure (`VALIDATION_FAILED`,\
+            \ with `errors[]`)"
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Missing or invalid token
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: The caller lacks the permission for this operation
+      summary: Services waiting for installation (permission `installation:manage`)
+      tags:
+      - Installation
+  /api/v1/installation-jobs/summary:
+    get:
+      description: "Job counts by status in the caller's branches, how many services\
+        \ are still waiting for a job, and how many field reports need review. A pending\
+        \ service has at most one job that is not cancelled, so `waitingForJob` is\
+        \ the pending services minus those jobs."
+      operationId: getInstallationJobSummary
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/JobSummaryResponse"
+          description: Counters
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Missing or invalid token
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: The caller lacks the permission for this operation
+      summary: Counters for the office home (permission `installation:read`)
+      tags:
+      - Installation
+  /api/v1/installation-jobs/{jobId}:
+    get:
+      description: Engineers can only see jobs assigned to them (anything else is
+        `404`). The `ETag` holds the version.
+      operationId: getInstallationJob
+      parameters:
+      - in: path
+        name: jobId
         required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/JobResponse"
+          description: The job
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Missing or invalid token
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: The caller lacks the permission for this operation
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Not found, or outside the caller's branches"
+      summary: Job detail (permission `installation:read` or `installation:read-assigned`)
+      tags:
+      - Installation
+  /api/v1/installation-jobs/{jobId}/assign:
+    post:
+      description: Bumps the job version; the previous engineer sees a tombstone on
+        the next pull. Assigning the engineer who already holds the job changes nothing.
+        An engineer without the engineer role in the job's branch is `422 ENGINEER_NOT_IN_BRANCH`.
+      operationId: assignInstallationJob
+      parameters:
+      - in: path
+        name: jobId
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - description: "The job `version` last seen, quoted (the `ETag` of the last\
+          \ response). A stale value is 409."
+        in: header
+        name: If-Match
+        required: true
+        schema:
+          type: string
+      requestBody:
         content:
           application/json:
-            schema: { $ref: '#/components/schemas/EvidenceSlotRequest' }
             example:
-              clientFileId: 0f1e2d3c-4b5a-4968-8776-655443322110
-              kind: PHOTO
-              contentType: image/jpeg
-              sizeBytes: 2481920
+              engineerId: 5c6d7e8f-9a1b-4c2d-8e3f-4a5b6c7d8e9f
+            schema:
+              $ref: "#/components/schemas/AssignJobRequest"
+        required: true
       responses:
-        '200':
-          description: The slot (new, or the existing one on a retry)
+        "200":
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/EvidenceSlot' }
-              example:
-                id: 5d4c3b2a-1908-4f7e-a6d5-c4b3a2918070
-                clientFileId: 0f1e2d3c-4b5a-4968-8776-655443322110
-                kind: PHOTO
-                contentType: image/jpeg
-                sizeBytes: 2481920
-                status: PENDING_UPLOAD
-                uploadUrl: http://localhost:9000/field-service-evidence/evidence/...?X-Amz-Signature=...
-                uploadHeaders: { Content-Type: image/jpeg }
-                uploadUrlExpiresAt: 2026-12-03T07:20:00Z
-        '400': { $ref: '#/components/responses/BadRequest' }
-        '401': { $ref: '#/components/responses/Unauthorized' }
-        '403': { $ref: '#/components/responses/Forbidden' }
-        '404': { $ref: '#/components/responses/NotFound' }
-        '409':
-          description: The `clientFileId` was already registered for a different file (`CLIENT_FILE_ID_REUSED`)
+              schema:
+                $ref: "#/components/schemas/JobResponse"
+          description: Assigned; the new `ETag` is the job version
+        "400":
           content:
             application/problem+json:
-              schema: { $ref: '#/components/schemas/Problem' }
-        '422':
-          description: The job already holds the maximum number of files (`TOO_MANY_EVIDENCE_FILES`)
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Malformed request or validation failure (`VALIDATION_FAILED`,\
+            \ with `errors[]`)"
+        "403":
           content:
             application/problem+json:
-              schema: { $ref: '#/components/schemas/Problem' }
-  /installation-jobs/{jobId}/evidence/{evidenceId}/uploaded:
-    parameters:
-      - $ref: '#/components/parameters/JobId'
-      - { name: evidenceId, in: path, required: true, schema: { type: string, format: uuid } }
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: The caller lacks the permission for this operation
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Not found, or outside the caller's branches"
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "State conflict, stale `If-Match` version or duplicate"
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: The engineer has no engineer grant in the job's branch
+      summary: Assign or reassign an engineer (permission `installation:manage`)
+      tags:
+      - Installation
+  /api/v1/installation-jobs/{jobId}/cancel:
     post:
-      tags: [Installation]
-      operationId: confirmEvidenceUploaded
-      summary: Confirm the upload finished; the server checks the stored file (permission `installation:complete`)
-      description: |
-        The server looks the file up in storage and checks its size and type against what was registered, and its SHA-256
-        against the one sent here. Safe to repeat: a confirmed file stays confirmed. Only confirmed files can be attached to a completion.
-      requestBody:
+      description: The open assignment is closed and the engineer sees a tombstone
+        on the next pull.
+      operationId: cancelInstallationJob
+      parameters:
+      - in: path
+        name: jobId
         required: true
+        schema:
+          type: string
+          format: uuid
+      - description: "The job `version` last seen, quoted (the `ETag` of the last\
+          \ response). A stale value is 409."
+        in: header
+        name: If-Match
+        required: true
+        schema:
+          type: string
+      requestBody:
         content:
           application/json:
-            schema: { $ref: '#/components/schemas/EvidenceUploadedRequest' }
-            example: { sha256: 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08 }
+            example:
+              reason: Customer cancelled the order
+            schema:
+              $ref: "#/components/schemas/CancelJobRequest"
+        required: true
       responses:
-        '200': { description: Confirmed, content: { application/json: { schema: { $ref: '#/components/schemas/EvidenceSlot' } } } }
-        '400': { $ref: '#/components/responses/BadRequest' }
-        '401': { $ref: '#/components/responses/Unauthorized' }
-        '403': { $ref: '#/components/responses/Forbidden' }
-        '404': { $ref: '#/components/responses/NotFound' }
-        '422':
-          description: |
-            The stored file does not match. `code` is one of `EVIDENCE_NOT_UPLOADED`, `EVIDENCE_SIZE_MISMATCH`,
-            `EVIDENCE_TYPE_MISMATCH`, `EVIDENCE_HASH_MISMATCH`. Upload again and confirm again.
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/JobResponse"
+          description: Cancelled
+        "400":
           content:
             application/problem+json:
-              schema: { $ref: '#/components/schemas/Problem' }
-  /installation-jobs/{jobId}/completions:
-    parameters:
-      - $ref: '#/components/parameters/JobId'
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Malformed request or validation failure (`VALIDATION_FAILED`,\
+            \ with `errors[]`)"
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: The caller lacks the permission for this operation
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Not found, or outside the caller's branches"
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "State conflict, stale `If-Match` version or duplicate"
+      summary: Cancel a job that is not COMPLETED (permission `installation:manage`)
+      tags:
+      - Installation
+  /api/v1/installation-jobs/{jobId}/completions:
+    get:
+      description: "Office view: each submission with its devices, materials and evidence\
+        \ (short-lived download links)."
+      operationId: listJobCompletions
+      parameters:
+      - in: path
+        name: jobId
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - in: query
+        name: page
+        required: false
+        schema:
+          type:
+          - integer
+          - "null"
+          format: int32
+      - in: query
+        name: size
+        required: false
+        schema:
+          type:
+          - integer
+          - "null"
+          format: int32
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PageResponseCompletionDetail"
+          description: A page of submissions
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Malformed request or validation failure (`VALIDATION_FAILED`,\
+            \ with `errors[]`)"
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Missing or invalid token
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: The caller lacks the permission for this operation
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Not found, or outside the caller's branches"
+      summary: "Submissions for a job, oldest first (permission `installation:read`)"
+      tags:
+      - Installation
     post:
-      tags: [Installation]
-      operationId: submitCompletion
-      summary: Complete a job (online, or a delayed offline sync) — idempotent on `syncId` (permission `installation:complete`)
-      description: |
+      description: |-
         **Rules**
-        - `(jobId, syncId)` is unique. Repeating the same body returns the **original stored result** with `Idempotency-Replayed: true`
-          and has no second effect. The same `syncId` with a different body (or from another engineer) is `409 SYNC_ID_REUSED`.
-        - It is applied only if the job is still open **and assigned to the caller** and its `version` equals `baseVersion`.
-          Any change since then (reschedule, cancel, reassign) means the office must look.
-        - Otherwise nothing is applied and nothing is thrown away: the submission, its devices, materials and evidence are
-          stored as `NEEDS_REVIEW` and the response is `409 COMPLETION_NEEDS_REVIEW`. Repeating it returns the same `409`.
+        - `(jobId, syncId)` is unique. Repeating the same body returns the **original stored result** with `Idempotency-Replayed: true` and has no second effect. The same `syncId` with a different body (or from another engineer) is `409 SYNC_ID_REUSED`.
+        - It is applied only if the job is still open **and assigned to the caller** and its `version` equals `baseVersion`. Any change since then (reschedule, cancel, reassign) means the office must look.
+        - Otherwise nothing is applied and nothing is thrown away: the submission, its devices, materials and evidence are stored as `NEEDS_REVIEW` and the response is `409 COMPLETION_NEEDS_REVIEW`. Repeating it returns the same `409`.
         - `completedAtClient` is data only; the server records its own `receivedAt`.
         - An engineer who held the job at some point may still submit for it (so work done after a reassignment is kept); anyone else gets 404.
-      requestBody:
+      operationId: submitCompletion
+      parameters:
+      - in: path
+        name: jobId
         required: true
+        schema:
+          type: string
+          format: uuid
+      requestBody:
         content:
           application/json:
-            schema: { $ref: '#/components/schemas/CompletionRequest' }
             example:
               syncId: 6a7b8c9d-0e1f-4a2b-8c3d-4e5f6a7b8c9d
               baseVersion: 3
               completedAtClient: 2026-12-03T06:48:12Z
-              notes: Cable run through the balcony, customer present.
+              notes: "Cable run through the balcony, customer present."
               devices:
-                - { deviceType: ONT, manufacturer: Acme, model: X200, serialNumber: ACM200-77A1-0042, macAddress: "00:1a:2b:3c:4d:5e", action: INSTALLED }
+              - deviceType: ONT
+                manufacturer: Acme
+                model: X200
+                serialNumber: ACM200-77A1-0042
+                macAddress: 00:1a:2b:3c:4d:5e
+                action: INSTALLED
               materials:
-                - { itemCode: CABLE-CAT6, quantity: 35.5, unit: m }
-              evidenceIds: [ 5d4c3b2a-1908-4f7e-a6d5-c4b3a2918070 ]
+              - itemCode: CABLE-CAT6
+                quantity: 35.5
+                unit: m
+              evidenceIds:
+              - 5d4c3b2a-1908-4f7e-a6d5-c4b3a2918070
+            schema:
+              $ref: "#/components/schemas/CompletionRequest"
+        required: true
       responses:
-        '201':
-          description: Applied; the job is now `COMPLETED`
+        "200":
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/CompletionResult' }
+              schema:
+                $ref: "#/components/schemas/CompletionResponse"
+          description: "A repeat of an already-applied submission: the stored result,\
+            \ with `Idempotency-Replayed: true`"
+        "201":
+          content:
+            application/json:
               example:
                 submissionId: b7c8d9e0-f1a2-4b3c-8d4e-5f6a7b8c9d0e
                 jobId: c1d2e3f4-a5b6-4c7d-8e9f-a0b1c2d3e4f5
@@ -1027,31 +1404,43 @@ paths:
                 status: APPLIED
                 jobStatus: COMPLETED
                 jobVersion: 4
-        '200':
-          description: A repeat of an already-applied submission (the stored result)
-          headers:
-            Idempotency-Replayed: { schema: { type: boolean }, description: "true: this is a replay of a stored result" }
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/CompletionResult' }
-        '400': { $ref: '#/components/responses/BadRequest' }
-        '401': { $ref: '#/components/responses/Unauthorized' }
-        '403': { $ref: '#/components/responses/Forbidden' }
-        '404': { $ref: '#/components/responses/NotFound' }
-        '409':
-          description: |
-            `COMPLETION_NEEDS_REVIEW`: not applied, kept for the office (the body's `submission` holds the stored result and
-            `conflictReason`). Or `SYNC_ID_REUSED`.
-          headers:
-            Idempotency-Replayed: { schema: { type: boolean }, description: "true when this repeats a stored submission" }
+              schema:
+                $ref: "#/components/schemas/CompletionResponse"
+          description: Applied; the job is now `COMPLETED`
+        "400":
           content:
             application/problem+json:
-              schema: { $ref: '#/components/schemas/Problem' }
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Malformed request or validation failure (`VALIDATION_FAILED`,\
+            \ with `errors[]`)"
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Missing or invalid token
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: The caller lacks the permission for this operation
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Not found, or outside the caller's branches"
+        "409":
+          content:
+            application/problem+json:
               example:
                 title: Conflict
                 status: 409
                 code: COMPLETION_NEEDS_REVIEW
-                detail: The job was cancelled by the office after your last sync. Your submission and photos were kept for review.
+                detail: The job was cancelled by the office after your last sync.
+                  Your submission and photos were kept for review.
                 traceId: 4bf92f3577b34da6a3ce929d0e0e4736
                 submission:
                   submissionId: b7c8d9e0-f1a2-4b3c-8d4e-5f6a7b8c9d0e
@@ -1059,853 +1448,2186 @@ paths:
                   syncId: 6a7b8c9d-0e1f-4a2b-8c3d-4e5f6a7b8c9d
                   status: NEEDS_REVIEW
                   conflictReason: JOB_CANCELLED
-                  message: The job was cancelled by the office after your last sync. Your submission and photos were kept for review.
                   jobStatus: CANCELLED
                   jobVersion: 5
-        '422':
-          description: |
-            Valid shape but not acceptable: `DUPLICATE_SERIAL`, `DUPLICATE_EVIDENCE`, `EVIDENCE_NOT_FOUND`,
-            `EVIDENCE_NOT_READY` (not uploaded and confirmed, someone else's, or already used). Nothing is stored.
+          description: "`COMPLETION_NEEDS_REVIEW`: not applied, kept for the office\
+            \ (the body's `submission` holds the stored result and `conflictReason`).\
+            \ Or `SYNC_ID_REUSED`."
+        "422":
           content:
             application/problem+json:
-              schema: { $ref: '#/components/schemas/Problem' }
-    get:
-      tags: [Installation]
-      operationId: listJobCompletions
-      summary: Submissions for a job, oldest first (office; permission `installation:read`)
-      parameters:
-        - $ref: '#/components/parameters/Page'
-        - $ref: '#/components/parameters/Size'
-      responses:
-        '401': { $ref: '#/components/responses/Unauthorized' }
-        '403': { $ref: '#/components/responses/Forbidden' }
-        '404': { $ref: '#/components/responses/NotFound' }
-        '200':
-          description: Submissions with their devices, materials and evidence (short-lived download links)
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/CompletionPage' }
-  /installation-completions:
-    get:
-      tags: [Installation]
-      operationId: listCompletionReviewQueue
-      summary: The review queue — submissions in your branches, oldest first (permission `installation:review`)
-      parameters:
-        - { name: status, in: query, description: Defaults to NEEDS_REVIEW, schema: { type: string, enum: [APPLIED, NEEDS_REVIEW, APPROVED, REJECTED], default: NEEDS_REVIEW } }
-        - $ref: '#/components/parameters/Page'
-        - $ref: '#/components/parameters/Size'
-      responses:
-        '401': { $ref: '#/components/responses/Unauthorized' }
-        '403': { $ref: '#/components/responses/Forbidden' }
-        '200':
-          description: Submissions
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/CompletionPage' }
-  /installation-completions/{submissionId}/resolve:
-    parameters:
-      - { name: submissionId, in: path, required: true, schema: { type: string, format: uuid } }
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Valid shape but not acceptable: `DUPLICATE_SERIAL`, `DUPLICATE_EVIDENCE`,\
+            \ `EVIDENCE_NOT_FOUND`, `EVIDENCE_NOT_READY` (not uploaded and confirmed,\
+            \ someone else's, or already used). Nothing is stored."
+      summary: "Complete a job, online or as a delayed offline sync (permission `installation:complete`)"
+      tags:
+      - Installation
+  /api/v1/installation-jobs/{jobId}/evidence:
     post:
-      tags: [Installation]
-      operationId: resolveCompletion
-      summary: Office decision on a NEEDS_REVIEW submission (permission `installation:review`)
-      description: |
-        `APPROVE` applies the completion if the job can still be completed (the job becomes `COMPLETED`, its version
-        moves, so the engineer sees it on the next pull); if not (for example it was cancelled meanwhile) it is
-        `409 SUBMISSION_NOT_REVIEWABLE` and the submission stays in the queue. `REJECT` leaves the job unchanged.
-        Either way the decision is audited. A submission can be decided once.
-      requestBody:
+      description: "Idempotent per `clientFileId`. Only an engineer who holds the\
+        \ job, or held it, may register files for it. The file itself is then uploaded\
+        \ straight to object storage with `PUT` to `uploadUrl`, sending the `uploadHeaders`\
+        \ (the `Content-Type` is part of the signature). Calling this again with the\
+        \ same `clientFileId` and the same description returns the same slot with\
+        \ a fresh link, so an offline retry never makes a duplicate; the same id with\
+        \ a different description is `409 CLIENT_FILE_ID_REUSED`. A job holds at most\
+        \ 50 files (`422 TOO_MANY_EVIDENCE_FILES`). Slots never confirmed are removed\
+        \ after 24 hours."
+      operationId: createEvidenceSlot
+      parameters:
+      - in: path
+        name: jobId
         required: true
+        schema:
+          type: string
+          format: uuid
+      requestBody:
         content:
           application/json:
-            schema: { $ref: '#/components/schemas/ResolveRequest' }
-            example: { decision: APPROVE, note: Checked with the engineer by phone. }
-      responses:
-        '200': { description: Resolved, content: { application/json: { schema: { $ref: '#/components/schemas/CompletionDetail' } } } }
-        '400': { $ref: '#/components/responses/BadRequest' }
-        '401': { $ref: '#/components/responses/Unauthorized' }
-        '403': { $ref: '#/components/responses/Forbidden' }
-        '404': { $ref: '#/components/responses/NotFound' }
-        '409':
-          description: Already decided, or the job can no longer be completed (`SUBMISSION_NOT_REVIEWABLE`)
-          content:
-            application/problem+json:
-              schema: { $ref: '#/components/schemas/Problem' }
-  /sync/installation-completions:
-    post:
-      tags: [Installation]
-      operationId: batchSubmitCompletions
-      summary: Submit several queued completions in one request (permission `installation:complete`)
-      description: |
-        Items are handled one by one, in the order given, each in its own transaction, so one failing item never blocks
-        the others. The response is always `207`; each result carries the status the single call would have returned
-        (`201`, `200`, `409`, `404`, `422`, ...). Retrying the whole batch is safe: items already stored come back as `200`/`409` replays.
-        At most 50 items. A malformed body (or more than 50 items) is a plain `400` for the whole request.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: '#/components/schemas/BatchCompletionRequest' }
-      responses:
-        '400': { $ref: '#/components/responses/BadRequest' }
-        '401': { $ref: '#/components/responses/Unauthorized' }
-        '403': { $ref: '#/components/responses/Forbidden' }
-        '207':
-          description: Per-item results (HTTP 207 Multi-Status)
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/BatchCompletionResponse' }
-              example:
-                results:
-                  - { jobId: c1d2e3f4-a5b6-4c7d-8e9f-a0b1c2d3e4f5, syncId: 6a7b8c9d-0e1f-4a2b-8c3d-4e5f6a7b8c9d, status: 201, result: { status: APPLIED, jobStatus: COMPLETED, jobVersion: 4 } }
-                  - { jobId: d2e3f4a5-b6c7-4d8e-9fa0-b1c2d3e4f5a6, syncId: 7b8c9d0e-1f2a-4b3c-9d4e-5f6a7b8c9d0e, status: 409, code: COMPLETION_NEEDS_REVIEW, result: { status: NEEDS_REVIEW, conflictReason: JOB_CHANGED } }
-                  - { jobId: e3f4a5b6-c7d8-4e9f-a0b1-c2d3e4f5a6b7, syncId: 8c9d0e1f-2a3b-4c4d-8e5f-6a7b8c9d0e1f, status: 404, code: JOB_NOT_FOUND, detail: Job not found. }
-
-  # ------------------------------------------------------------------ Billing
-  /services/{serviceId}/invoices:
-    parameters:
-      - $ref: '#/components/parameters/ServiceId'
-    post:
-      x-implementation: design-only
-      tags: [Billing]
-      operationId: generateInitialInvoice
-      summary: Generate the initial invoice from the service's terms snapshot (permission `invoice:create`)
-      parameters:
-        - $ref: '#/components/parameters/IdempotencyKey'
-      responses:
-        '201': { description: Created, content: { application/json: { schema: { $ref: '#/components/schemas/Invoice' } } } }
-        '409':
-          description: Initial invoice already exists (`INITIAL_INVOICE_EXISTS`)
-          content:
-            application/problem+json:
-              schema: { $ref: '#/components/schemas/Problem' }
-  /invoices:
-    get:
-      x-implementation: design-only
-      tags: [Billing]
-      operationId: listInvoices
-      summary: List invoices in the caller's branches (permission `invoice:read`)
-      parameters:
-        - { name: serviceId, in: query, schema: { type: string, format: uuid } }
-        - { name: status, in: query, schema: { $ref: '#/components/schemas/InvoiceStatus' } }
-        - $ref: '#/components/parameters/Page'
-        - $ref: '#/components/parameters/Size'
-      responses:
-        '401': { $ref: '#/components/responses/Unauthorized' }
-        '200':
-          description: Invoices
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/InvoicePage' }
-  /invoices/{invoiceId}:
-    parameters:
-      - { name: invoiceId, in: path, required: true, schema: { type: string, format: uuid } }
-    get:
-      x-implementation: design-only
-      tags: [Billing]
-      operationId: getInvoice
-      summary: Get an invoice with its lines
-      responses:
-        '200': { description: Invoice, content: { application/json: { schema: { $ref: '#/components/schemas/Invoice' } } } }
-        '404': { $ref: '#/components/responses/NotFound' }
-  /payments:
-    post:
-      x-implementation: design-only
-      tags: [Billing]
-      operationId: recordPayment
-      summary: Record a payment received by staff and allocate it (permission `payment:record`)
-      description: |
-        Idempotent on `Idempotency-Key`. Allocation (payment status + allocation rows + invoice paid amount + audit) is one transaction.
-        Without `invoiceId` the payment is allocated oldest-invoice-first (interim rule; see open question Q6).
-      parameters:
-        - { name: Idempotency-Key, in: header, required: true, schema: { type: string, format: uuid } }
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: '#/components/schemas/PaymentCreate' }
             example:
-              customerId: 7d5f1c2e-3a4b-4c5d-8e9f-0a1b2c3d4e5f
-              invoiceId: e1f2a3b4-c5d6-4e7f-8a9b-0c1d2e3f4a5b
-              amount: { amount: "799.0000", currency: INR }
-              method: BANK_TRANSFER
-              reference: UTR-4821907733
-              receivedAt: 2026-12-02T08:10:00Z
+              clientFileId: 0f1e2d3c-4b5a-4968-8776-655443322110
+              kind: PHOTO
+              contentType: image/jpeg
+              sizeBytes: 2481920
+            schema:
+              $ref: "#/components/schemas/EvidenceSlotRequest"
+        required: true
       responses:
-        '201':
-          description: Recorded and allocated
+        "200":
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/Payment' }
-              example:
-                id: f3a4b5c6-d7e8-4f9a-8b0c-1d2e3f4a5b6c
-                paymentNumber: PAY-00000018
-                status: ALLOCATED
-                amount: { amount: "799.0000", currency: INR }
-                method: BANK_TRANSFER
-                allocations:
-                  - { invoiceId: e1f2a3b4-c5d6-4e7f-8a9b-0c1d2e3f4a5b, amount: "799.0000" }
-                receivedAt: 2026-12-02T08:10:00Z
-        '200':
-          description: "Replay of an earlier identical request (header `Idempotency-Replayed: true`); no second payment is created"
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/Payment' }
-        '400': { $ref: '#/components/responses/BadRequest' }
-        '404': { $ref: '#/components/responses/NotFound' }
-        '409': { $ref: '#/components/responses/Conflict' }
-        '422':
-          description: Idempotency key reused with a different body, currency mismatch, or amount exceeds the invoice balance
+              schema:
+                $ref: "#/components/schemas/EvidenceSlotResponse"
+          description: "The slot (new, or the existing one on a retry)"
+        "400":
           content:
             application/problem+json:
-              schema: { $ref: '#/components/schemas/Problem' }
-    get:
-      x-implementation: design-only
-      tags: [Billing]
-      operationId: listPayments
-      summary: List payments (keyset pagination; permission `payment:read`)
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Malformed request or validation failure (`VALIDATION_FAILED`,\
+            \ with `errors[]`)"
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Missing or invalid token
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: The caller lacks the permission for this operation
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Not found, or outside the caller's branches"
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: The `clientFileId` was registered for a different file (`CLIENT_FILE_ID_REUSED`)
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: The job already holds the maximum number of files (`TOO_MANY_EVIDENCE_FILES`)
+      summary: Register an evidence file and get a signed upload URL (permission `installation:complete`)
+      tags:
+      - Installation
+  /api/v1/installation-jobs/{jobId}/evidence/{evidenceId}/uploaded:
+    post:
+      description: "The server looks the file up in storage and checks its size and\
+        \ type against what was registered, and its SHA-256 against the one sent here.\
+        \ Safe to repeat: a confirmed file stays confirmed. Only confirmed files can\
+        \ be attached to a completion."
+      operationId: confirmEvidenceUploaded
       parameters:
-        - { name: customerId, in: query, schema: { type: string, format: uuid } }
-        - { name: cursor, in: query, schema: { type: string } }
-        - $ref: '#/components/parameters/Size'
+      - in: path
+        name: jobId
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - in: path
+        name: evidenceId
+        required: true
+        schema:
+          type: string
+          format: uuid
+      requestBody:
+        content:
+          application/json:
+            example:
+              sha256: 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08
+            schema:
+              $ref: "#/components/schemas/EvidenceUploadedRequest"
+        required: true
       responses:
-        '401': { $ref: '#/components/responses/Unauthorized' }
-        '200':
-          description: Payments
+        "200":
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/PaymentCursorPage' }
-  /payments/{paymentId}:
-    parameters:
-      - { name: paymentId, in: path, required: true, schema: { type: string, format: uuid } }
-    get:
-      x-implementation: design-only
-      tags: [Billing]
-      operationId: getPayment
-      summary: Get a payment with its allocations
-      responses:
-        '200': { description: Payment, content: { application/json: { schema: { $ref: '#/components/schemas/Payment' } } } }
-        '404': { $ref: '#/components/responses/NotFound' }
-  /provider-callbacks/{provider}:
+              schema:
+                $ref: "#/components/schemas/EvidenceSlotResponse"
+          description: Confirmed
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Malformed request or validation failure (`VALIDATION_FAILED`,\
+            \ with `errors[]`)"
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Missing or invalid token
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: The caller lacks the permission for this operation
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Not found, or outside the caller's branches"
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "The stored file does not match. `code` is one of `EVIDENCE_NOT_UPLOADED`,\
+            \ `EVIDENCE_SIZE_MISMATCH`, `EVIDENCE_TYPE_MISMATCH`, `EVIDENCE_HASH_MISMATCH`.\
+            \ Upload again and confirm again."
+      summary: Confirm the upload finished (permission `installation:complete`)
+      tags:
+      - Installation
+  /api/v1/installation-jobs/{jobId}/reschedule:
     post:
-      x-implementation: design-only
-      tags: [Billing]
-      operationId: receiveProviderCallback
-      summary: Payment-provider notification (DESIGN — built as a stretch; authenticated by signature, not JWT)
-      description: |
-        1. Verify the HMAC signature (`X-Signature`) → `401` if invalid.
-        2. Create the payment row; the partial `UNIQUE (provider, provider_event_id)` index makes a duplicate delivery fail, which is acknowledged with `200` and **not processed again**.
-        3. Process in a transaction using a monotonic state machine; late/out-of-order events are logged and never move a terminal state backwards.
-        4. Acknowledge with `200` only after the event is durably stored.
-      security: []
+      description: Only SCHEDULED or ASSIGNED jobs. Bumps the version.
+      operationId: rescheduleInstallationJob
       parameters:
-        - { name: provider, in: path, required: true, schema: { type: string, maxLength: 40 } }
-        - { name: X-Signature, in: header, required: true, schema: { type: string } }
-      requestBody:
+      - in: path
+        name: jobId
         required: true
+        schema:
+          type: string
+          format: uuid
+      - description: "The job `version` last seen, quoted (the `ETag` of the last\
+          \ response). A stale value is 409."
+        in: header
+        name: If-Match
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            example:
+              scheduledStart: 2026-12-06T05:00:00Z
+              scheduledEnd: 2026-12-06T07:00:00Z
+            schema:
+              $ref: "#/components/schemas/RescheduleJobRequest"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/JobResponse"
+          description: Rescheduled
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Malformed request or validation failure (`VALIDATION_FAILED`,\
+            \ with `errors[]`)"
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: The caller lacks the permission for this operation
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Not found, or outside the caller's branches"
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "State conflict, stale `If-Match` version or duplicate"
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Valid shape, but a business rule refuses it"
+      summary: Change the visit window (permission `installation:manage`)
+      tags:
+      - Installation
+  /api/v1/me:
+    get:
+      operationId: getCurrentUser
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MeResponse"
+          description: Current user
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Missing or invalid token
+      summary: "Current user, roles per branch and permissions"
+      tags:
+      - Auth
+  /api/v1/plans:
+    get:
+      description: The newest published version of every active plan. Plans are shared
+        by all branches.
+      operationId: listPlans
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/PlanResponse"
+          description: Plans
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Missing or invalid token
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: The caller lacks the permission for this operation
+      summary: The plans that can be sold today (permission `plan:read`)
+      tags:
+      - Plans
+    post:
+      description: "The code is unique (`409 PLAN_CODE_EXISTS`). The new plan has\
+        \ version 1 as a draft: it is not sold until it is published."
+      operationId: createPlan
+      requestBody:
+        content:
+          application/json:
+            example:
+              code: HOME-200
+              name: Home Fibre 200
+              description: 200 Mbps home broadband
+              terms:
+                price: 1199
+                currency: INR
+                billingPeriod: MONTHLY
+                contractMonths: 12
+                installationRequired: true
+                paymentRequired: true
+                benefits:
+                  speedMbps: 200
+                  router: included
+            schema:
+              $ref: "#/components/schemas/CreatePlanRequest"
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PlanDetailResponse"
+          description: Created; `Location` is the plan's URL
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Malformed request or validation failure (`VALIDATION_FAILED`,\
+            \ with `errors[]`)"
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Missing or invalid token
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: The caller lacks the permission for this operation
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: The plan code is already used
+      summary: Create a plan with its first draft version (permission `plan:manage`)
+      tags:
+      - Plans
+  /api/v1/plans/all:
+    get:
+      description: "Ordered by name. `page` is 0-based; `size` defaults to 20, at\
+        \ most 100."
+      operationId: listAllPlans
+      parameters:
+      - in: query
+        name: page
+        required: false
+        schema:
+          type:
+          - integer
+          - "null"
+          format: int32
+      - in: query
+        name: size
+        required: false
+        schema:
+          type:
+          - integer
+          - "null"
+          format: int32
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PageResponsePlanDetailResponse"
+          description: A page of plans
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Malformed request or validation failure (`VALIDATION_FAILED`,\
+            \ with `errors[]`)"
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Missing or invalid token
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: The caller lacks the permission for this operation
+      summary: "Every plan with all its versions, drafts included (permission `plan:manage`)"
+      tags:
+      - Plans
+  /api/v1/plans/{planId}:
+    get:
+      operationId: getPlan
+      parameters:
+      - in: path
+        name: planId
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PlanDetailResponse"
+          description: The plan
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Missing or invalid token
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: The caller lacks the permission for this operation
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: No such plan (`PLAN_NOT_FOUND`)
+      summary: One plan with all its versions (permission `plan:manage`)
+      tags:
+      - Plans
+  /api/v1/plans/{planId}/draft:
+    put:
+      description: "Starts the next version as a draft, or replaces the draft the\
+        \ plan already has. A published version never changes: to change a price,\
+        \ save a draft and publish it."
+      operationId: savePlanDraft
+      parameters:
+      - in: path
+        name: planId
+        required: true
+        schema:
+          type: string
+          format: uuid
+      requestBody:
         content:
           application/json:
             schema:
-              type: object
-              required: [eventId, type]
-              properties:
-                eventId: { type: string, maxLength: 120 }
-                type: { type: string, example: payment.succeeded }
-              additionalProperties: true
+              $ref: "#/components/schemas/PlanTermsRequest"
+        required: true
       responses:
-        '200': { description: Acknowledged (first delivery or duplicate) }
-        '401': { $ref: '#/components/responses/Unauthorized' }
-        '400': { $ref: '#/components/responses/BadRequest' }
-
-  # ------------------------------------------------------------------ Audit
-  /audit-records:
-    get:
-      tags: [Audit]
-      operationId: listAuditRecords
-      summary: Read the audit trail for the caller's branches (permission `audit:read`; keyset pagination)
-      parameters:
-        - { name: entityType, in: query, schema: { type: string } }
-        - { name: entityId, in: query, schema: { type: string, format: uuid } }
-        - { name: actorId, in: query, schema: { type: string, format: uuid } }
-        - { name: from, in: query, schema: { type: string, format: date-time } }
-        - { name: to, in: query, schema: { type: string, format: date-time } }
-        - { name: cursor, in: query, schema: { type: string } }
-        - $ref: '#/components/parameters/Size'
-      responses:
-        '200':
-          description: Audit records, newest first
+        "200":
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/AuditCursorPage' }
-        '403': { $ref: '#/components/responses/Forbidden' }
-
+              schema:
+                $ref: "#/components/schemas/PlanDetailResponse"
+          description: The plan with its versions
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Malformed request or validation failure (`VALIDATION_FAILED`,\
+            \ with `errors[]`)"
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Missing or invalid token
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: The caller lacks the permission for this operation
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: No such plan (`PLAN_NOT_FOUND`)
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "The plan is retired, or a concurrent change"
+      summary: Create or replace the plan's draft version (permission `plan:manage`)
+      tags:
+      - Plans
+  /api/v1/plans/{planId}/draft/publish:
+    post:
+      description: The draft becomes the plan's newest version and is frozen. New
+        services use it from now on; existing services keep the version they were
+        sold on.
+      operationId: publishPlanDraft
+      parameters:
+      - in: path
+        name: planId
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PlanDetailResponse"
+          description: The plan with its versions
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Missing or invalid token
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: The caller lacks the permission for this operation
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: No such plan (`PLAN_NOT_FOUND`)
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: The plan has no draft (`NO_DRAFT_TO_PUBLISH`)
+      summary: Publish the plan's draft version (permission `plan:manage`)
+      tags:
+      - Plans
+  /api/v1/users:
+    get:
+      description: Only people holding a grant in a branch the caller administers;
+        only those grants are shown.
+      operationId: listUsers
+      parameters:
+      - in: query
+        name: page
+        required: false
+        schema:
+          type:
+          - integer
+          - "null"
+          format: int32
+      - in: query
+        name: size
+        required: false
+        schema:
+          type:
+          - integer
+          - "null"
+          format: int32
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PageResponseUserResponse"
+          description: A page of users
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Malformed request or validation failure (`VALIDATION_FAILED`,\
+            \ with `errors[]`)"
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: The caller lacks the permission for this operation
+      summary: Staff in the caller's branches (permission `user:manage`)
+      tags:
+      - Users
+    post:
+      description: "The administrator types a temporary password. `branchId` must\
+        \ be one of the caller's administered branches, otherwise `404`. Email is\
+        \ unique, ignoring case (`409 EMAIL_ALREADY_USED`)."
+      operationId: createUser
+      parameters:
+      - description: UUID chosen by the client; makes retries safe (same key and body
+          replays the first answer).
+        in: header
+        name: Idempotency-Key
+      requestBody:
+        content:
+          application/json:
+            example:
+              email: new.engineer@example.test
+              fullName: Ravi Kumar
+              phone: "+919800000099"
+              password: TempPass#2026
+              branchId: 0b9a4c52-6f4e-4c61-9d0c-4a1c2f6a1b01
+              role: FIELD_ENGINEER
+            schema:
+              $ref: "#/components/schemas/CreateUserRequest"
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserResponse"
+          description: Created; `Location` is the new user's URL
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Malformed request or validation failure (`VALIDATION_FAILED`,\
+            \ with `errors[]`)"
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: The caller lacks the permission for this operation
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Not found, or outside the caller's branches"
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Email already used (`EMAIL_ALREADY_USED`)
+      summary: Create a staff account with one role in one branch (permission `user:manage`)
+      tags:
+      - Users
+  /api/v1/users/engineers:
+    get:
+      description: "For the assign picker: active users holding `installation:complete`\
+        \ in the branch, by name (at most 200). A branch the caller cannot manage\
+        \ is `404`."
+      operationId: listEngineersForBranch
+      parameters:
+      - in: query
+        name: branchId
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/EngineerResponse"
+          description: Engineers
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Malformed request or validation failure (`VALIDATION_FAILED`,\
+            \ with `errors[]`)"
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: The caller lacks the permission for this operation
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Not found, or outside the caller's branches"
+      summary: Engineers who can be assigned in a branch (permission `installation:manage`)
+      tags:
+      - Installation
+  /api/v1/users/{userId}/disable:
+    post:
+      description: Idempotent. You cannot disable yourself (`422 CANNOT_DISABLE_YOURSELF`).
+      operationId: disableUser
+      parameters:
+      - in: path
+        name: userId
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserResponse"
+          description: The updated user
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: The caller lacks the permission for this operation
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Not found, or outside the caller's branches"
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Valid shape, but a business rule refuses it"
+      summary: Disable an account and sign it out everywhere (permission `user:manage`)
+      tags:
+      - Users
+  /api/v1/users/{userId}/enable:
+    post:
+      description: Idempotent. Also clears any failed-login lock.
+      operationId: enableUser
+      parameters:
+      - in: path
+        name: userId
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserResponse"
+          description: The updated user
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: The caller lacks the permission for this operation
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Not found, or outside the caller's branches"
+      summary: Re-enable a disabled account (permission `user:manage`)
+      tags:
+      - Users
+  /api/v1/users/{userId}/grants:
+    post:
+      description: "Manager, office staff and field engineer each have exactly one\
+        \ branch, so this only works for a person who has no staff role yet (for example\
+        \ an administrator); otherwise `409 STAFF_ROLE_ALREADY_ASSIGNED`. Change the\
+        \ existing role instead."
+      operationId: addUserGrant
+      parameters:
+      - in: path
+        name: userId
+        required: true
+        schema:
+          type: string
+          format: uuid
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AddGrantRequest"
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserResponse"
+          description: The updated user
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Malformed request or validation failure (`VALIDATION_FAILED`,\
+            \ with `errors[]`)"
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: The caller lacks the permission for this operation
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Not found, or outside the caller's branches"
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "State conflict, stale `If-Match` version or duplicate"
+      summary: Give a person a staff role (permission `user:manage`)
+      tags:
+      - Users
+  /api/v1/users/{userId}/grants/{grantId}:
+    delete:
+      description: A person keeps at least one role (`409 LAST_GRANT_CANNOT_BE_REMOVED`);
+        you cannot change your own access (`422`).
+      operationId: removeUserGrant
+      parameters:
+      - in: path
+        name: userId
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - in: path
+        name: grantId
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        "204":
+          description: Removed
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: The caller lacks the permission for this operation
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Not found, or outside the caller's branches"
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "State conflict, stale `If-Match` version or duplicate"
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Valid shape, but a business rule refuses it"
+      summary: Take a role away (permission `user:manage`)
+      tags:
+      - Users
+    put:
+      description: "Sends the wanted branch and role; either or both may differ from\
+        \ today. Sending the current values changes nothing. An administrator role\
+        \ and your own access cannot be changed (`422`); the target branch must be\
+        \ one you administer (`404`). This is how a person is moved to another branch,\
+        \ since a staff role has only one."
+      operationId: changeUserGrant
+      parameters:
+      - in: path
+        name: userId
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - in: path
+        name: grantId
+        required: true
+        schema:
+          type: string
+          format: uuid
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AddGrantRequest"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserResponse"
+          description: The updated user
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Malformed request or validation failure (`VALIDATION_FAILED`,\
+            \ with `errors[]`)"
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: The caller lacks the permission for this operation
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Not found, or outside the caller's branches"
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "State conflict, stale `If-Match` version or duplicate"
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Valid shape, but a business rule refuses it"
+      summary: Change a role's branch and/or role (permission `user:manage`)
+      tags:
+      - Users
 components:
-  securitySchemes:
-    bearerAuth:
-      type: http
-      scheme: bearer
-      bearerFormat: JWT
-
-  parameters:
-    IdempotencyKey:
-      name: Idempotency-Key
-      in: header
-      required: false
-      description: UUID chosen by the client; makes retries safe. Strongly recommended for every POST.
-      schema: { type: string, format: uuid }
-    IfMatch:
-      name: If-Match
-      in: header
-      required: true
-      description: The resource `version` last seen (quoted). A stale value returns 409.
-      schema: { type: string, example: '"3"' }
-    Page:
-      name: page
-      in: query
-      schema: { type: integer, minimum: 0, default: 0 }
-    Size:
-      name: size
-      in: query
-      schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
-    CustomerId:
-      name: customerId
-      in: path
-      required: true
-      schema: { type: string, format: uuid }
-    ServiceId:
-      name: serviceId
-      in: path
-      required: true
-      schema: { type: string, format: uuid }
-    JobId:
-      name: jobId
-      in: path
-      required: true
-      schema: { type: string, format: uuid }
-
-  responses:
-    BadRequest:
-      description: Malformed request or validation failure (`VALIDATION_FAILED`, with `errors[]`)
-      content:
-        application/problem+json:
-          schema: { $ref: '#/components/schemas/Problem' }
-          example:
-            type: https://errors.example.test/validation-failed
-            title: Validation failed
-            status: 400
-            code: VALIDATION_FAILED
-            errors:
-              - { field: phone, message: must match E.164 format }
-            traceId: 4bf92f3577b34da6a3ce929d0e0e4736
-    Unauthorized:
-      description: Missing, expired or invalid credentials
-      content:
-        application/problem+json:
-          schema: { $ref: '#/components/schemas/Problem' }
-    Forbidden:
-      description: Authenticated but lacks the permission for this action
-      content:
-        application/problem+json:
-          schema: { $ref: '#/components/schemas/Problem' }
-    NotFound:
-      description: Not found — or not visible to the caller (outside their branches). The two cases are indistinguishable by design.
-      content:
-        application/problem+json:
-          schema: { $ref: '#/components/schemas/Problem' }
-    Conflict:
-      description: State conflict, stale `version` (`VERSION_CONFLICT`), duplicate business key, or a concurrent identical request (`REQUEST_IN_PROGRESS`)
-      content:
-        application/problem+json:
-          schema: { $ref: '#/components/schemas/Problem' }
-    Unprocessable:
-      description: Well-formed but violates a business rule (or `IDEMPOTENCY_KEY_REUSED`)
-      content:
-        application/problem+json:
-          schema: { $ref: '#/components/schemas/Problem' }
-    TooManyRequests:
-      description: Rate limit exceeded
-      headers:
-        Retry-After: { schema: { type: integer } }
-      content:
-        application/problem+json:
-          schema: { $ref: '#/components/schemas/Problem' }
-
   schemas:
-    Problem:
-      type: object
-      description: RFC 7807 problem details with a stable machine-readable `code`.
-      required: [title, status, code]
-      properties:
-        type: { type: string, format: uri }
-        title: { type: string }
-        status: { type: integer }
-        code: { type: string, example: VERSION_CONFLICT }
-        detail: { type: string }
-        traceId: { type: string }
-        reason: { type: string, description: Extra machine-readable reason (e.g. JOB_CANCELLED) }
-        failedChecks: { type: array, items: { type: string } }
-        submissionId: { type: string, format: uuid }
-        errors:
-          type: array
-          items:
-            type: object
-            properties:
-              field: { type: string }
-              message: { type: string }
-    PageInfo:
+    AddGrantRequest:
       type: object
       properties:
-        number: { type: integer }
-        size: { type: integer }
-        totalElements: { type: integer, format: int64 }
-        totalPages: { type: integer }
-    Money:
-      type: object
-      required: [amount, currency]
-      properties:
-        amount: { type: string, pattern: '^\d+(\.\d{1,4})?$', example: "799.0000" }
-        currency: { type: string, pattern: '^[A-Z]{3}$', example: INR }
-
-    # ---- auth
-    LoginRequest:
-      type: object
-      required: [email, password]
-      properties:
-        email: { type: string, format: email }
-        password: { type: string, minLength: 8, writeOnly: true }
-    TokenResponse:
-      type: object
-      properties:
-        accessToken: { type: string }
-        refreshToken: { type: string }
-        tokenType: { type: string, example: Bearer }
-        expiresInSeconds: { type: integer, example: 900 }
-    CurrentUser:
-      type: object
-      properties:
-        id: { type: string, format: uuid }
-        fullName: { type: string }
-        grants:
-          type: array
-          items:
-            type: object
-            properties:
-              branchId: { type: string, format: uuid }
-              branchCode: { type: string }
-              branchName: { type: string }
-              role: { type: string }
-        permissions: { type: array, items: { type: string } }
-
-    # ---- customers
-    CustomerStatus: { type: string, enum: [ACTIVE, INACTIVE, BLOCKED] }
-    CustomerCreate:
-      type: object
-      required: [branchId, fullName, phone]
-      properties:
-        branchId: { type: string, format: uuid }
-        type: { type: string, enum: [INDIVIDUAL, BUSINESS], default: INDIVIDUAL }
-        fullName: { type: string, minLength: 2, maxLength: 200 }
-        email: { type: string, format: email, maxLength: 254 }
-        phone: { type: string, pattern: '^\+?[0-9]{8,15}$' }
-        address: { $ref: '#/components/schemas/AddressInput' }
-    CustomerUpdate:
-      type: object
-      properties:
-        fullName: { type: string, minLength: 2, maxLength: 200 }
-        email: { type: string, format: email }
-        phone: { type: string, pattern: '^\+?[0-9]{8,15}$' }
-        status: { $ref: '#/components/schemas/CustomerStatus' }
-    Customer:
-      type: object
-      properties:
-        id: { type: string, format: uuid }
-        customerNumber: { type: string }
-        branchId: { type: string, format: uuid }
-        type: { type: string, enum: [INDIVIDUAL, BUSINESS] }
-        fullName: { type: string }
-        email: { type: string, format: email }
-        phone: { type: string, description: Masked for roles without full PII access }
-        status: { $ref: '#/components/schemas/CustomerStatus' }
-        version: { type: integer, format: int64 }
-        createdAt: { type: string, format: date-time }
-    CustomerPage:
-      type: object
-      properties:
-        content: { type: array, items: { $ref: '#/components/schemas/Customer' } }
-        page: { $ref: '#/components/schemas/PageInfo' }
-    AddressInput:
-      type: object
-      required: [label, line1, city, postalCode]
-      properties:
-        label: { type: string, maxLength: 60 }
-        line1: { type: string, maxLength: 200 }
-        line2: { type: string, maxLength: 200 }
-        city: { type: string, maxLength: 100 }
-        state: { type: string, maxLength: 100 }
-        postalCode: { type: string, maxLength: 20 }
-        country: { type: string, pattern: '^[A-Z]{2}$', default: IN }
-        latitude: { type: number, minimum: -90, maximum: 90 }
-        longitude: { type: number, minimum: -180, maximum: 180 }
-        accessNotes: { type: string, maxLength: 500 }
+        branchId:
+          type: string
+          format: uuid
+        role:
+          type: string
+          enum:
+          - BRANCH_MANAGER
+          - OFFICE_STAFF
+          - FIELD_ENGINEER
+      required:
+      - branchId
+      - role
     Address:
-      allOf:
-        - $ref: '#/components/schemas/AddressInput'
-        - type: object
-          properties:
-            id: { type: string, format: uuid }
-            customerId: { type: string, format: uuid }
-            status: { type: string, enum: [ACTIVE, INACTIVE] }
-            version: { type: integer, format: int64 }
-
-    # ---- plans
-    BillingPeriod: { type: string, enum: [MONTHLY, QUARTERLY, YEARLY] }
-    ServiceStatus: { type: string, enum: [PENDING, ACTIVE, SUSPENDED, CANCELLED] }
-    ServiceCreate:
-      type: object
-      required: [addressId, planId, planVersionNumber]
-      properties:
-        addressId: { type: string, format: uuid }
-        planId: { type: string, format: uuid }
-        planVersionNumber: { type: integer, minimum: 1 }
-    TermsSnapshot:
-      type: object
-      description: Copied from the plan version at purchase. Immutable except through an approved terms change.
-      properties:
-        planId: { type: string, format: uuid }
-        planVersionNumber: { type: integer }
-        price: { $ref: '#/components/schemas/Money' }
-        billingPeriod: { $ref: '#/components/schemas/BillingPeriod' }
-        contractMonths: { type: integer }
-        installationRequired: { type: boolean }
-        paymentRequired: { type: boolean }
-        benefits: { type: object, additionalProperties: true }
-    Service:
       type: object
       properties:
-        id: { type: string, format: uuid }
-        serviceNumber: { type: string }
-        customerId: { type: string, format: uuid }
-        branchId: { type: string, format: uuid }
-        addressId: { type: string, format: uuid }
-        status: { $ref: '#/components/schemas/ServiceStatus' }
-        terms: { $ref: '#/components/schemas/TermsSnapshot' }
-        activatedAt: { type: string, format: date-time }
-        cancelledAt: { type: string, format: date-time }
-        version: { type: integer, format: int64 }
-    ServicePage:
+        accessNotes:
+          type: string
+        city:
+          type: string
+        label:
+          type: string
+        line1:
+          type: string
+        line2:
+          type: string
+        postalCode:
+          type: string
+        state:
+          type: string
+    AddressRequest:
       type: object
       properties:
-        content: { type: array, items: { $ref: '#/components/schemas/Service' } }
-        page: { $ref: '#/components/schemas/PageInfo' }
-    TermsChange:
+        accessNotes:
+          type: string
+          maxLength: 500
+          minLength: 0
+        city:
+          type: string
+          maxLength: 100
+          minLength: 0
+        country:
+          type: string
+          pattern: "^[A-Z]{2}$"
+        label:
+          type: string
+          maxLength: 60
+          minLength: 0
+        latitude:
+          type: number
+          maximum: 90
+          minimum: -90
+        line1:
+          type: string
+          maxLength: 200
+          minLength: 0
+        line2:
+          type: string
+          maxLength: 200
+          minLength: 0
+        longitude:
+          type: number
+          maximum: 180
+          minimum: -180
+        postalCode:
+          type: string
+          maxLength: 20
+          minLength: 0
+        state:
+          type: string
+          maxLength: 100
+          minLength: 0
+      required:
+      - city
+      - label
+      - line1
+      - postalCode
+    AddressResponse:
       type: object
       properties:
-        id: { type: string, format: uuid }
-        serviceId: { type: string, format: uuid }
-        fromPlanVersionNumber: { type: integer }
-        toPlanVersionNumber: { type: integer }
-        reason: { type: string }
-        effectiveDate: { type: string, format: date }
-        status: { type: string, enum: [REQUESTED, APPROVED, APPLIED, REJECTED] }
-        requestedBy: { type: string, format: uuid }
-        approvedBy: { type: string, format: uuid }
-    ActivationStatus:
+        accessNotes:
+          type: string
+        city:
+          type: string
+        country:
+          type: string
+        customerId:
+          type: string
+          format: uuid
+        id:
+          type: string
+          format: uuid
+        label:
+          type: string
+        latitude:
+          type: number
+        line1:
+          type: string
+        line2:
+          type: string
+        longitude:
+          type: number
+        postalCode:
+          type: string
+        state:
+          type: string
+    AssignJobRequest:
       type: object
       properties:
-        serviceId: { type: string, format: uuid }
-        canActivate: { type: boolean }
-        checks:
+        engineerId:
+          type: string
+          format: uuid
+      required:
+      - engineerId
+    AuditPage:
+      type: object
+      properties:
+        content:
           type: array
           items:
-            type: object
-            properties:
-              code: { type: string, enum: [INSTALLATION, PAYMENT] }
-              required: { type: boolean }
-              satisfied: { type: boolean }
-              overriddenBy: { type: [string, 'null'], format: uuid, description: Override id covering this check }
-    ActivationOverride:
+            $ref: "#/components/schemas/AuditRecordView"
+        nextCursor:
+          type: string
+    AuditRecordView:
       type: object
       properties:
-        id: { type: string, format: uuid }
-        serviceId: { type: string, format: uuid }
-        checkCode: { type: string, enum: [INSTALLATION, PAYMENT] }
-        reason: { type: string }
-        status: { type: string, enum: [REQUESTED, APPROVED, REJECTED, EXPIRED, CONSUMED] }
-        requestedBy: { type: string, format: uuid }
-        approvedBy: { type: string, format: uuid }
-        expiresAt: { type: string, format: date-time }
-
-    # ---- installation
-    JobStatus: { type: string, enum: [SCHEDULED, ASSIGNED, IN_PROGRESS, COMPLETED, CANCELLED] }
-    InstallationJob:
-      type: object
-      properties:
-        id: { type: string, format: uuid }
-        jobNumber: { type: string }
-        serviceId: { type: string, format: uuid }
-        customerId: { type: string, format: uuid }
-        branchId: { type: string, format: uuid }
-        status: { $ref: '#/components/schemas/JobStatus' }
-        assignedEngineerId: { type: string, format: uuid }
-        addressSnapshot: { $ref: '#/components/schemas/AddressInput' }
-        scheduledStart: { type: string, format: date-time }
-        scheduledEnd: { type: string, format: date-time }
-        completedAt: { type: string, format: date-time }
-        version: { type: integer, format: int64, description: Also used as `baseVersion` by the field app }
-    JobPage:
-      type: object
-      properties:
-        items: { type: array, items: { $ref: '#/components/schemas/InstallationJob' } }
-        page: { type: integer }
-        size: { type: integer }
-        totalItems: { type: integer, format: int64 }
-        totalPages: { type: integer }
-    MyJobsResponse:
-      type: object
-      properties:
-        serverTime: { type: string, format: date-time, description: Store and send as the next `updatedSince` }
-        items:
-          type: array
-          items:
-            allOf:
-              - $ref: '#/components/schemas/InstallationJob'
-              - type: object
-                properties:
-                  removed: { type: boolean, description: "true = tombstone: cancelled or no longer assigned to you; drop it locally" }
-        page: { type: integer }
-        size: { type: integer }
-        totalItems: { type: integer, format: int64 }
-        totalPages: { type: integer }
-    EvidenceSlotRequest:
-      type: object
-      required: [clientFileId, kind, contentType, sizeBytes]
-      properties:
-        clientFileId: { type: string, format: uuid, description: Made on the device; makes a retry find the same slot }
-        kind: { type: string, enum: [PHOTO, SIGNATURE, DOCUMENT] }
-        contentType: { type: string, enum: [image/jpeg, image/png, application/pdf] }
-        sizeBytes: { type: integer, format: int64, minimum: 1, maximum: 10485760 }
-    EvidenceUploadedRequest:
-      type: object
-      required: [sha256]
-      properties:
-        sha256: { type: string, pattern: '^[0-9a-fA-F]{64}$', description: SHA-256 the device computed over the file it uploaded }
-    EvidenceSlot:
-      type: object
-      properties:
-        id: { type: string, format: uuid }
-        clientFileId: { type: string, format: uuid }
-        kind: { type: string, enum: [PHOTO, SIGNATURE, DOCUMENT] }
-        contentType: { type: string }
-        sizeBytes: { type: integer, format: int64 }
-        status: { type: string, enum: [PENDING_UPLOAD, UPLOADED] }
-        uploadUrl: { type: string, format: uri, description: Signed `PUT` URL (short-lived); absent once uploaded }
-        uploadHeaders: { type: object, additionalProperties: { type: string }, description: Headers the upload must send (the `Content-Type`) }
-        uploadUrlExpiresAt: { type: string, format: date-time }
-    Device:
-      type: object
-      required: [deviceType, serialNumber]
-      properties:
-        deviceType: { type: string, maxLength: 40, description: Stored upper-case }
-        manufacturer: { type: string, maxLength: 80 }
-        model: { type: string, maxLength: 80 }
-        serialNumber: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._/-]{2,99}$', description: Stored upper-case; a serial may appear once per submission }
-        macAddress: { type: string, pattern: '^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$', description: Stored lower-case }
-        action: { type: string, enum: [INSTALLED, REPLACED, REMOVED], default: INSTALLED }
-    Material:
-      type: object
-      required: [itemCode, quantity, unit]
-      properties:
-        itemCode: { type: string, maxLength: 60 }
-        description: { type: string, maxLength: 200 }
-        quantity: { type: number, exclusiveMinimum: 0, description: Up to 3 decimals }
-        unit: { type: string, maxLength: 16 }
-    CompletionRequest:
-      type: object
-      required: [syncId, baseVersion, completedAtClient]
-      properties:
-        syncId: { type: string, format: uuid, description: Generated once on the device per submission; every retry sends the same one }
-        baseVersion: { type: integer, format: int64, minimum: 0, description: The job `version` the engineer last saw }
-        completedAtClient: { type: string, format: date-time }
-        notes: { type: string, maxLength: 2000 }
-        devices: { type: array, items: { $ref: '#/components/schemas/Device' }, maxItems: 50 }
-        materials: { type: array, items: { $ref: '#/components/schemas/Material' }, maxItems: 100 }
-        evidenceIds: { type: array, items: { type: string, format: uuid }, maxItems: 30, description: Confirmed uploads of this engineer for this job }
-    CompletionResult:
-      type: object
-      description: What the engineer is told; stored and replayed for a repeated `syncId`
-      properties:
-        submissionId: { type: string, format: uuid }
-        jobId: { type: string, format: uuid }
-        syncId: { type: string, format: uuid }
-        status: { type: string, enum: [APPLIED, NEEDS_REVIEW] }
-        conflictReason: { type: [string, 'null'], enum: [JOB_CANCELLED, JOB_REASSIGNED, JOB_CHANGED, JOB_ALREADY_COMPLETED, null] }
-        message: { type: [string, 'null'], description: A sentence for the engineer when parked }
-        jobStatus: { $ref: '#/components/schemas/JobStatus' }
-        jobVersion: { type: integer, format: int64 }
-    CompletionDetail:
-      type: object
-      description: A submission as the office sees it
-      properties:
-        id: { type: string, format: uuid }
-        jobId: { type: string, format: uuid }
-        engineerId: { type: string, format: uuid }
-        syncId: { type: string, format: uuid }
-        baseVersion: { type: integer, format: int64 }
-        status: { type: string, enum: [APPLIED, NEEDS_REVIEW, APPROVED, REJECTED] }
-        conflictReason: { type: [string, 'null'], enum: [JOB_CANCELLED, JOB_REASSIGNED, JOB_CHANGED, JOB_ALREADY_COMPLETED, null] }
-        conflictExplanation: { type: [string, 'null'] }
-        completedAtClient: { type: string, format: date-time }
-        receivedAt: { type: string, format: date-time }
-        notes: { type: [string, 'null'] }
-        resolvedBy: { type: [string, 'null'], format: uuid }
-        resolvedAt: { type: [string, 'null'], format: date-time }
-        resolutionNote: { type: [string, 'null'] }
-        devices:
-          type: array
-          items:
-            type: object
-            properties:
-              deviceType: { type: string }
-              manufacturer: { type: [string, 'null'] }
-              model: { type: [string, 'null'] }
-              serialNumber: { type: string }
-              macAddress: { type: [string, 'null'] }
-              action: { type: string, enum: [INSTALLED, REPLACED, REMOVED] }
-        materials:
-          type: array
-          items:
-            type: object
-            properties:
-              itemCode: { type: string }
-              description: { type: [string, 'null'] }
-              quantity: { type: number }
-              unit: { type: string }
-        evidence:
-          type: array
-          items:
-            type: object
-            properties:
-              id: { type: string, format: uuid }
-              kind: { type: string, enum: [PHOTO, SIGNATURE, DOCUMENT] }
-              contentType: { type: string }
-              sizeBytes: { type: [integer, 'null'], format: int64 }
-              status: { type: string, enum: [PENDING_UPLOAD, UPLOADED] }
-              downloadUrl: { type: [string, 'null'], format: uri, description: Short-lived (5 minutes); set once the file is confirmed }
-    CompletionPage:
-      type: object
-      properties:
-        items: { type: array, items: { $ref: '#/components/schemas/CompletionDetail' } }
-        page: { type: integer }
-        size: { type: integer }
-        totalItems: { type: integer, format: int64 }
-        totalPages: { type: integer }
-    ResolveRequest:
-      type: object
-      required: [decision]
-      properties:
-        decision: { type: string, enum: [APPROVE, REJECT] }
-        note: { type: string, maxLength: 500 }
+        action:
+          type: string
+        actorId:
+          type: string
+          format: uuid
+        actorRole:
+          type: string
+        branchId:
+          type: string
+          format: uuid
+        entityId:
+          type: string
+          format: uuid
+        entityType:
+          type: string
+        id:
+          type: string
+          format: uuid
+        occurredAt:
+          type: string
+          format: date-time
+        outcome:
+          type: string
+        summary:
+          type: object
+          additionalProperties: {}
+        traceId:
+          type: string
     BatchCompletionRequest:
       type: object
-      required: [items]
       properties:
         items:
           type: array
-          minItems: 1
-          maxItems: 50
           items:
-            type: object
-            required: [jobId, completion]
-            properties:
-              jobId: { type: string, format: uuid }
-              completion: { $ref: '#/components/schemas/CompletionRequest' }
+            $ref: "#/components/schemas/Item"
+          maxItems: 50
+          minItems: 1
+      required:
+      - items
     BatchCompletionResponse:
       type: object
       properties:
         results:
           type: array
           items:
-            type: object
-            properties:
-              jobId: { type: string, format: uuid }
-              syncId: { type: string, format: uuid }
-              status: { type: integer, description: The HTTP status the single call would have returned }
-              result: { $ref: '#/components/schemas/CompletionResult' }
-              code: { type: [string, 'null'], description: Error code, or COMPLETION_NEEDS_REVIEW when parked }
-              detail: { type: [string, 'null'] }
-
-    # ---- billing
-    InvoiceStatus: { type: string, enum: [ISSUED, PARTIALLY_PAID, PAID, CANCELLED] }
-    Invoice:
+            $ref: "#/components/schemas/Item"
+    CancelJobRequest:
       type: object
       properties:
-        id: { type: string, format: uuid }
-        invoiceNumber: { type: string }
-        serviceId: { type: string, format: uuid }
-        customerId: { type: string, format: uuid }
-        invoiceType: { type: string, enum: [INITIAL, RECURRING] }
-        status: { $ref: '#/components/schemas/InvoiceStatus' }
-        currency: { type: string }
-        totalAmount: { type: string }
-        paidAmount: { type: string }
-        issuedAt: { type: string, format: date-time }
-        dueDate: { type: string, format: date }
-    InvoicePage:
+        reason:
+          type: string
+          maxLength: 500
+          minLength: 3
+      required:
+      - reason
+    CompletionDetail:
       type: object
       properties:
-        content: { type: array, items: { $ref: '#/components/schemas/Invoice' } }
-        page: { $ref: '#/components/schemas/PageInfo' }
-    PaymentCreate:
-      type: object
-      required: [customerId, amount, method, receivedAt]
-      properties:
-        customerId: { type: string, format: uuid }
-        invoiceId: { type: string, format: uuid, description: Optional; otherwise oldest-invoice-first }
-        amount: { $ref: '#/components/schemas/Money' }
-        method: { type: string, enum: [CASH, BANK_TRANSFER, CARD, ONLINE] }
-        reference: { type: string, maxLength: 100 }
-        receivedAt: { type: string, format: date-time }
-    Payment:
-      type: object
-      properties:
-        id: { type: string, format: uuid }
-        paymentNumber: { type: string }
-        customerId: { type: string, format: uuid }
-        status: { type: string, enum: [RECORDED, PARTIALLY_ALLOCATED, ALLOCATED, REJECTED] }
-        amount: { $ref: '#/components/schemas/Money' }
-        method: { type: string }
-        reference: { type: string }
-        allocations:
+        baseVersion:
+          type: integer
+          format: int64
+        completedAtClient:
+          type: string
+          format: date-time
+        conflictExplanation:
+          type: string
+        conflictReason:
+          type: string
+        devices:
           type: array
+          items:
+            $ref: "#/components/schemas/DeviceView"
+        engineerId:
+          type: string
+          format: uuid
+        engineerName:
+          type: string
+        evidence:
+          type: array
+          items:
+            $ref: "#/components/schemas/EvidenceView"
+        id:
+          type: string
+          format: uuid
+        job:
+          $ref: "#/components/schemas/JobContext"
+        jobId:
+          type: string
+          format: uuid
+        materials:
+          type: array
+          items:
+            $ref: "#/components/schemas/MaterialView"
+        notes:
+          type: string
+        receivedAt:
+          type: string
+          format: date-time
+        resolutionNote:
+          type: string
+        resolvedAt:
+          type: string
+          format: date-time
+        resolvedBy:
+          type: string
+          format: uuid
+        status:
+          type: string
+        syncId:
+          type: string
+          format: uuid
+    CompletionRequest:
+      type: object
+      properties:
+        baseVersion:
+          type: integer
+          format: int64
+          minimum: 0
+        completedAtClient:
+          type: string
+          format: date-time
+        devices:
+          type: array
+          items:
+            $ref: "#/components/schemas/Device"
+          maxItems: 50
+          minItems: 0
+        evidenceIds:
+          type: array
+          items:
+            type: string
+            format: uuid
+          maxItems: 30
+          minItems: 0
+        materials:
+          type: array
+          items:
+            $ref: "#/components/schemas/Material"
+          maxItems: 100
+          minItems: 0
+        notes:
+          type: string
+          maxLength: 2000
+          minLength: 0
+        syncId:
+          type: string
+          format: uuid
+      required:
+      - baseVersion
+      - completedAtClient
+      - syncId
+    CompletionResponse:
+      type: object
+      properties:
+        conflictReason:
+          type: string
+        jobId:
+          type: string
+          format: uuid
+        jobStatus:
+          type: string
+        jobVersion:
+          type: integer
+          format: int64
+        message:
+          type: string
+        status:
+          type: string
+        submissionId:
+          type: string
+          format: uuid
+        syncId:
+          type: string
+          format: uuid
+    CreateJobRequest:
+      type: object
+      properties:
+        scheduledEnd:
+          type: string
+          format: date-time
+        scheduledStart:
+          type: string
+          format: date-time
+        serviceId:
+          type: string
+          format: uuid
+      required:
+      - serviceId
+    CreatePlanRequest:
+      type: object
+      properties:
+        code:
+          type: string
+          minLength: 1
+          pattern: "[A-Z0-9][A-Z0-9-]{1,39}"
+        description:
+          type: string
+          maxLength: 1000
+          minLength: 0
+        name:
+          type: string
+          maxLength: 150
+          minLength: 0
+        terms:
+          $ref: "#/components/schemas/PlanTermsRequest"
+      required:
+      - code
+      - name
+      - terms
+    CreateServiceRequest:
+      type: object
+      properties:
+        addressId:
+          type: string
+          format: uuid
+        planId:
+          type: string
+          format: uuid
+        planVersionNumber:
+          type: integer
+          format: int32
+          minimum: 1
+      required:
+      - addressId
+      - planId
+    CreateUserRequest:
+      type: object
+      properties:
+        branchId:
+          type: string
+          format: uuid
+        email:
+          type: string
+          format: email
+          maxLength: 254
+          minLength: 0
+        fullName:
+          type: string
+          maxLength: 150
+          minLength: 0
+        password:
+          type: string
+          maxLength: 72
+          minLength: 8
+        phone:
+          type: string
+          maxLength: 32
+          minLength: 0
+        role:
+          type: string
+          enum:
+          - BRANCH_MANAGER
+          - OFFICE_STAFF
+          - FIELD_ENGINEER
+      required:
+      - branchId
+      - email
+      - fullName
+      - password
+      - role
+    CustomerResponse:
+      type: object
+      properties:
+        addresses:
+          type: array
+          items:
+            $ref: "#/components/schemas/AddressResponse"
+        branchId:
+          type: string
+          format: uuid
+        createdAt:
+          type: string
+          format: date-time
+        customerNumber:
+          type: string
+        email:
+          type: string
+        fullName:
+          type: string
+        id:
+          type: string
+          format: uuid
+        phone:
+          type: string
+        status:
+          type: string
+        type:
+          type: string
+    CustomerSummary:
+      type: object
+      properties:
+        name:
+          type: string
+        number:
+          type: string
+        phone:
+          type: string
+    Device:
+      type: object
+      properties:
+        action:
+          type: string
+          enum:
+          - INSTALLED
+          - REPLACED
+          - REMOVED
+        deviceType:
+          type: string
+          maxLength: 40
+          minLength: 0
+        macAddress:
+          type: string
+          pattern: "([0-9a-f]{2}:){5}[0-9a-f]{2}"
+        manufacturer:
+          type: string
+          maxLength: 80
+          minLength: 0
+        model:
+          type: string
+          maxLength: 80
+          minLength: 0
+        serialNumber:
+          type: string
+          minLength: 1
+          pattern: "[A-Z0-9][A-Z0-9._/-]{2,99}"
+      required:
+      - deviceType
+      - serialNumber
+    DeviceView:
+      type: object
+      properties:
+        action:
+          type: string
+        deviceType:
+          type: string
+        macAddress:
+          type: string
+        manufacturer:
+          type: string
+        model:
+          type: string
+        serialNumber:
+          type: string
+    EngineerResponse:
+      type: object
+      properties:
+        fullName:
+          type: string
+        id:
+          type: string
+          format: uuid
+    EvidenceSlotRequest:
+      type: object
+      properties:
+        clientFileId:
+          type: string
+          format: uuid
+        contentType:
+          type: string
+          pattern: image/jpeg|image/png|application/pdf
+        kind:
+          type: string
+          enum:
+          - PHOTO
+          - SIGNATURE
+          - DOCUMENT
+        sizeBytes:
+          type: integer
+          format: int64
+          exclusiveMinimum: 0
+          maximum: 10485760
+      required:
+      - clientFileId
+      - contentType
+      - kind
+      - sizeBytes
+    EvidenceSlotResponse:
+      type: object
+      properties:
+        clientFileId:
+          type: string
+          format: uuid
+        contentType:
+          type: string
+        id:
+          type: string
+          format: uuid
+        kind:
+          type: string
+        sizeBytes:
+          type: integer
+          format: int64
+        status:
+          type: string
+        uploadHeaders:
+          type: object
+          additionalProperties:
+            type: string
+        uploadUrl:
+          type: string
+        uploadUrlExpiresAt:
+          type: string
+          format: date-time
+    EvidenceUploadedRequest:
+      type: object
+      properties:
+        sha256:
+          type: string
+          pattern: "[0-9a-fA-F]{64}"
+      required:
+      - sha256
+    EvidenceView:
+      type: object
+      properties:
+        contentType:
+          type: string
+        downloadUrl:
+          type: string
+        id:
+          type: string
+          format: uuid
+        kind:
+          type: string
+        sizeBytes:
+          type: integer
+          format: int64
+        status:
+          type: string
+    Grant:
+      type: object
+      properties:
+        branchCode:
+          type: string
+        branchId:
+          type: string
+          format: uuid
+        branchName:
+          type: string
+        role:
+          type: string
+    GrantResponse:
+      type: object
+      properties:
+        branchCode:
+          type: string
+        branchId:
+          type: string
+          format: uuid
+        branchName:
+          type: string
+        id:
+          type: string
+          format: uuid
+        role:
+          type: string
+    Item:
+      type: object
+      properties:
+        code:
+          type: string
+        detail:
+          type: string
+        jobId:
+          type: string
+          format: uuid
+        result:
+          $ref: "#/components/schemas/CompletionResponse"
+        status:
+          type: integer
+          format: int32
+        syncId:
+          type: string
+          format: uuid
+    JobContext:
+      type: object
+      properties:
+        address:
+          type: object
+          additionalProperties: {}
+        cancelReason:
+          type: string
+        cancelledAt:
+          type: string
+          format: date-time
+        customerName:
+          type: string
+        customerPhone:
+          type: string
+        jobNumber:
+          type: string
+        planName:
+          type: string
+        status:
+          type: string
+    JobResponse:
+      type: object
+      properties:
+        addressSnapshot:
+          type: object
+          additionalProperties: {}
+        assignedEngineerId:
+          type: string
+          format: uuid
+        assignedEngineerName:
+          type: string
+        branchId:
+          type: string
+          format: uuid
+        cancelReason:
+          type: string
+        cancelledAt:
+          type: string
+          format: date-time
+        completedAt:
+          type: string
+          format: date-time
+        customer:
+          $ref: "#/components/schemas/CustomerSummary"
+        customerId:
+          type: string
+          format: uuid
+        id:
+          type: string
+          format: uuid
+        jobNumber:
+          type: string
+        removed:
+          type: boolean
+        scheduledEnd:
+          type: string
+          format: date-time
+        scheduledStart:
+          type: string
+          format: date-time
+        service:
+          $ref: "#/components/schemas/ServiceSummary"
+        serviceId:
+          type: string
+          format: uuid
+        status:
+          type: string
+        version:
+          type: integer
+          format: int64
+    JobSummaryResponse:
+      type: object
+      properties:
+        assigned:
+          type: integer
+          format: int64
+        cancelled:
+          type: integer
+          format: int64
+        completed:
+          type: integer
+          format: int64
+        inProgress:
+          type: integer
+          format: int64
+        reportsToReview:
+          type: integer
+          format: int64
+        scheduled:
+          type: integer
+          format: int64
+        waitingForJob:
+          type: integer
+          format: int64
+    LoginRequest:
+      type: object
+      properties:
+        email:
+          type: string
+          format: email
+          maxLength: 254
+          minLength: 0
+        password:
+          type: string
+          maxLength: 128
+          minLength: 0
+      required:
+      - email
+      - password
+    Material:
+      type: object
+      properties:
+        description:
+          type: string
+          maxLength: 200
+          minLength: 0
+        itemCode:
+          type: string
+          maxLength: 60
+          minLength: 0
+        quantity:
+          type: number
+          exclusiveMinimum: 0
+        unit:
+          type: string
+          maxLength: 16
+          minLength: 0
+      required:
+      - itemCode
+      - quantity
+      - unit
+    MaterialView:
+      type: object
+      properties:
+        description:
+          type: string
+        itemCode:
+          type: string
+        quantity:
+          type: number
+        unit:
+          type: string
+    MeResponse:
+      type: object
+      properties:
+        fullName:
+          type: string
+        grants:
+          type: array
+          items:
+            $ref: "#/components/schemas/Grant"
+        id:
+          type: string
+          format: uuid
+        permissions:
+          type: array
+          items:
+            type: string
+    MyJobsResponse:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/JobResponse"
+        page:
+          type: integer
+          format: int32
+        serverTime:
+          type: string
+          format: date-time
+        size:
+          type: integer
+          format: int32
+        totalItems:
+          type: integer
+          format: int64
+        totalPages:
+          type: integer
+          format: int32
+    PageResponseCompletionDetail:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/CompletionDetail"
+        page:
+          type: integer
+          format: int32
+        size:
+          type: integer
+          format: int32
+        totalItems:
+          type: integer
+          format: int64
+        totalPages:
+          type: integer
+          format: int32
+    PageResponseCustomerResponse:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/CustomerResponse"
+        page:
+          type: integer
+          format: int32
+        size:
+          type: integer
+          format: int32
+        totalItems:
+          type: integer
+          format: int64
+        totalPages:
+          type: integer
+          format: int32
+    PageResponseJobResponse:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/JobResponse"
+        page:
+          type: integer
+          format: int32
+        size:
+          type: integer
+          format: int32
+        totalItems:
+          type: integer
+          format: int64
+        totalPages:
+          type: integer
+          format: int32
+    PageResponsePendingServiceResponse:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/PendingServiceResponse"
+        page:
+          type: integer
+          format: int32
+        size:
+          type: integer
+          format: int32
+        totalItems:
+          type: integer
+          format: int64
+        totalPages:
+          type: integer
+          format: int32
+    PageResponsePlanDetailResponse:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/PlanDetailResponse"
+        page:
+          type: integer
+          format: int32
+        size:
+          type: integer
+          format: int32
+        totalItems:
+          type: integer
+          format: int64
+        totalPages:
+          type: integer
+          format: int32
+    PageResponseServiceResponse:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/ServiceResponse"
+        page:
+          type: integer
+          format: int32
+        size:
+          type: integer
+          format: int32
+        totalItems:
+          type: integer
+          format: int64
+        totalPages:
+          type: integer
+          format: int32
+    PageResponseUserResponse:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/UserResponse"
+        page:
+          type: integer
+          format: int32
+        size:
+          type: integer
+          format: int32
+        totalItems:
+          type: integer
+          format: int64
+        totalPages:
+          type: integer
+          format: int32
+    PendingServiceResponse:
+      type: object
+      properties:
+        address:
+          $ref: "#/components/schemas/Address"
+        billingPeriod:
+          type: string
+        branchId:
+          type: string
+          format: uuid
+        currency:
+          type: string
+        customerId:
+          type: string
+          format: uuid
+        customerName:
+          type: string
+        customerPhone:
+          type: string
+        hasJob:
+          type: boolean
+        paymentRequired:
+          type: boolean
+        planName:
+          type: string
+        priceAmount:
+          type: string
+        serviceId:
+          type: string
+          format: uuid
+        serviceNumber:
+          type: string
+    PlanDetailResponse:
+      type: object
+      properties:
+        code:
+          type: string
+        description:
+          type: string
+        name:
+          type: string
+        planId:
+          type: string
+          format: uuid
+        status:
+          type: string
+        versions:
+          type: array
+          items:
+            $ref: "#/components/schemas/Version"
+    PlanResponse:
+      type: object
+      properties:
+        benefits:
+          type: object
+          additionalProperties: {}
+        billingPeriod:
+          type: string
+        code:
+          type: string
+        contractMonths:
+          type: integer
+          format: int32
+        installationRequired:
+          type: boolean
+        name:
+          type: string
+        paymentRequired:
+          type: boolean
+        planId:
+          type: string
+          format: uuid
+        planVersionNumber:
+          type: integer
+          format: int32
+        price:
+          $ref: "#/components/schemas/Price"
+    PlanTermsRequest:
+      type: object
+      properties:
+        benefits:
+          type: object
+          additionalProperties: {}
+        billingPeriod:
+          type: string
+          enum:
+          - MONTHLY
+          - QUARTERLY
+          - YEARLY
+        contractMonths:
+          type: integer
+          format: int32
+          maximum: 120
+          minimum: 0
+        currency:
+          type: string
+          pattern: "[A-Z]{3}"
+        installationRequired:
+          type: boolean
+        paymentRequired:
+          type: boolean
+        price:
+          type: number
+          minimum: 0
+      required:
+      - billingPeriod
+      - currency
+      - price
+    Price:
+      type: object
+      properties:
+        amount:
+          type: string
+        currency:
+          type: string
+    Problem:
+      type: object
+      properties:
+        code:
+          type: string
+          description: Stable machine-readable code
+        detail:
+          type: string
+        errors:
+          type: array
+          description: Field errors of a validation failure
           items:
             type: object
             properties:
-              invoiceId: { type: string, format: uuid }
-              amount: { type: string }
-        receivedAt: { type: string, format: date-time }
-    PaymentCursorPage:
+              field:
+                type: string
+              message:
+                type: string
+        status:
+          type: integer
+          format: int32
+        title:
+          type: string
+        traceId:
+          type: string
+        type:
+          type: string
+          format: uri
+    RefreshRequest:
       type: object
       properties:
-        content: { type: array, items: { $ref: '#/components/schemas/Payment' } }
-        nextCursor: { type: [string, 'null'] }
-
-    # ---- audit
-    AuditRecord:
+        refreshToken:
+          type: string
+          maxLength: 200
+          minLength: 0
+      required:
+      - refreshToken
+    RegisterCustomerRequest:
       type: object
       properties:
-        id: { type: string, format: uuid }
-        occurredAt: { type: string, format: date-time }
-        actorId: { type: string, format: uuid }
-        actorRole: { type: string }
-        branchId: { type: string, format: uuid }
-        action: { type: string, example: installation.completion.conflict }
-        entityType: { type: string }
-        entityId: { type: string, format: uuid }
-        outcome: { type: string, enum: [SUCCESS, DENIED, FAILURE] }
-        summary: { type: object, additionalProperties: true }
-        traceId: { type: string }
-    AuditCursorPage:
+        address:
+          $ref: "#/components/schemas/AddressRequest"
+        branchId:
+          type: string
+          format: uuid
+        email:
+          type: string
+          format: email
+          maxLength: 254
+          minLength: 0
+        fullName:
+          type: string
+          maxLength: 200
+          minLength: 2
+        phone:
+          type: string
+          minLength: 1
+          pattern: "^\\+?[0-9]{8,15}$"
+        type:
+          type: string
+          pattern: INDIVIDUAL|BUSINESS
+      required:
+      - address
+      - branchId
+      - fullName
+      - phone
+    RescheduleJobRequest:
       type: object
       properties:
-        content: { type: array, items: { $ref: '#/components/schemas/AuditRecord' } }
-        nextCursor: { type: [string, 'null'] }
+        scheduledEnd:
+          type: string
+          format: date-time
+        scheduledStart:
+          type: string
+          format: date-time
+      required:
+      - scheduledEnd
+      - scheduledStart
+    ResolveRequest:
+      type: object
+      properties:
+        decision:
+          type: string
+          enum:
+          - APPROVE
+          - REJECT
+        note:
+          type: string
+          maxLength: 500
+          minLength: 0
+      required:
+      - decision
+    ServiceResponse:
+      type: object
+      properties:
+        addressId:
+          type: string
+          format: uuid
+        branchId:
+          type: string
+          format: uuid
+        createdAt:
+          type: string
+          format: date-time
+        customerId:
+          type: string
+          format: uuid
+        id:
+          type: string
+          format: uuid
+        serviceNumber:
+          type: string
+        status:
+          type: string
+        terms:
+          $ref: "#/components/schemas/Terms"
+    ServiceSummary:
+      type: object
+      properties:
+        billingPeriod:
+          type: string
+        currency:
+          type: string
+        installationRequired:
+          type: boolean
+        number:
+          type: string
+        paymentRequired:
+          type: boolean
+        planName:
+          type: string
+        priceAmount:
+          type: string
+    Terms:
+      type: object
+      properties:
+        benefits:
+          type: object
+          additionalProperties: {}
+        billingPeriod:
+          type: string
+        contractMonths:
+          type: integer
+          format: int32
+        installationRequired:
+          type: boolean
+        paymentRequired:
+          type: boolean
+        planId:
+          type: string
+          format: uuid
+        planName:
+          type: string
+        planVersionNumber:
+          type: integer
+          format: int32
+        price:
+          $ref: "#/components/schemas/Price"
+    TokenResponse:
+      type: object
+      properties:
+        accessToken:
+          type: string
+        expiresInSeconds:
+          type: integer
+          format: int64
+        refreshToken:
+          type: string
+        tokenType:
+          type: string
+    UserResponse:
+      type: object
+      properties:
+        createdAt:
+          type: string
+          format: date-time
+        email:
+          type: string
+        fullName:
+          type: string
+        grants:
+          type: array
+          items:
+            $ref: "#/components/schemas/GrantResponse"
+        id:
+          type: string
+          format: uuid
+        lastLoginAt:
+          type: string
+          format: date-time
+        phone:
+          type: string
+        status:
+          type: string
+    Version:
+      type: object
+      properties:
+        benefits:
+          type: object
+          additionalProperties: {}
+        billingPeriod:
+          type: string
+        contractMonths:
+          type: integer
+          format: int32
+        effectiveFrom:
+          type: string
+          format: date
+        installationRequired:
+          type: boolean
+        paymentRequired:
+          type: boolean
+        price:
+          $ref: "#/components/schemas/Price"
+        publishedAt:
+          type: string
+          format: date-time
+        status:
+          type: string
+        versionNumber:
+          type: integer
+          format: int32
+  securitySchemes:
+    bearerAuth:
+      bearerFormat: JWT
+      scheme: bearer
+      type: http

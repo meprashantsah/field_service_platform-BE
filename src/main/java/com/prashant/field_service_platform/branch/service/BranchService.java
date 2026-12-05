@@ -1,7 +1,7 @@
 package com.prashant.field_service_platform.branch.service;
 
-import com.prashant.field_service_platform.branch.BranchFacade;
-import com.prashant.field_service_platform.branch.BranchView;
+import com.prashant.field_service_platform.branch.facade.BranchFacade;
+import com.prashant.field_service_platform.branch.facade.BranchView;
 import com.prashant.field_service_platform.branch.repository.BranchRepository;
 import java.util.Collection;
 import java.util.List;

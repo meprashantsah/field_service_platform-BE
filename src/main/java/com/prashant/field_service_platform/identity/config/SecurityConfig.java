@@ -1,7 +1,7 @@
 package com.prashant.field_service_platform.identity.config;
 
 import com.nimbusds.jose.jwk.source.ImmutableSecret;
-import com.prashant.field_service_platform.identity.service.CurrentUserLoader;
+import com.prashant.field_service_platform.identity.service.UserService;
 import com.prashant.field_service_platform.shared.security.CurrentUser;
 import com.prashant.field_service_platform.shared.web.Problems;
 import java.nio.charset.StandardCharsets;
@@ -47,7 +47,7 @@ class SecurityConfig {
 
   @Bean
   SecurityFilterChain securityFilterChain(
-      HttpSecurity http, CurrentUserLoader loader, JsonMapper jsonMapper) throws Exception {
+      HttpSecurity http, UserService loader, JsonMapper jsonMapper) throws Exception {
     AuthenticationEntryPoint unauthenticated =
         (request, response, ex) -> {
           response.setHeader(HttpHeaders.WWW_AUTHENTICATE, "Bearer");
@@ -77,7 +77,11 @@ class SecurityConfig {
                 // API docs describe the API only, no data; Swagger UI sends the Bearer token
                 // itself.
                 .requestMatchers(
-                    "/v3/api-docs", "/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html")
+                    "/v3/api-docs",
+                    "/v3/api-docs.yaml",
+                    "/v3/api-docs/**",
+                    "/swagger-ui/**",
+                    "/swagger-ui.html")
                 .permitAll()
                 .anyRequest()
                 .authenticated())
@@ -93,11 +97,11 @@ class SecurityConfig {
 
   /** Turns a valid token into a CurrentUser loaded fresh from the database. */
   private static Converter<Jwt, UsernamePasswordAuthenticationToken> currentUserConverter(
-      CurrentUserLoader loader) {
+      UserService loader) {
     return jwt -> {
       CurrentUser user =
           loader
-              .load(UUID.fromString(jwt.getSubject()))
+              .loadCurrentUser(UUID.fromString(jwt.getSubject()))
               .orElseThrow(() -> new BadCredentialsException("Unknown or disabled user"));
       var authorities =
           user.permissions().stream().<GrantedAuthority>map(SimpleGrantedAuthority::new).toList();

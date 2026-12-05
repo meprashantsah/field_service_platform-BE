@@ -1,7 +1,7 @@
 package com.prashant.field_service_platform.installation.repository;
 
 import com.prashant.field_service_platform.installation.domain.InstallationJob;
-import com.prashant.field_service_platform.installation.domain.JobStatus;
+import com.prashant.field_service_platform.installation.enums.JobStatus;
 import jakarta.persistence.LockModeType;
 import java.time.Instant;
 import java.util.Collection;
@@ -40,7 +40,7 @@ public interface InstallationJobRepository
   @Query(
       """
       select j.serviceId from InstallationJob j
-      where j.serviceId in :serviceIds and j.status <> com.prashant.field_service_platform.installation.domain.JobStatus.CANCELLED
+      where j.serviceId in :serviceIds and j.status <> com.prashant.field_service_platform.installation.enums.JobStatus.CANCELLED
       """)
   Set<UUID> findServiceIdsWithJob(@Param("serviceIds") Collection<UUID> serviceIds);
 

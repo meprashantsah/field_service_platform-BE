@@ -1,13 +1,14 @@
 package com.prashant.field_service_platform.installation.service;
 
-import com.prashant.field_service_platform.customer.AddressView;
+import com.prashant.field_service_platform.customer.facade.AddressView;
 import com.prashant.field_service_platform.installation.domain.InstallationJob;
-import com.prashant.field_service_platform.installation.domain.JobStatus;
 import com.prashant.field_service_platform.installation.dto.JobResponse;
+import com.prashant.field_service_platform.installation.enums.JobStatus;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
+import org.jspecify.annotations.Nullable;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -18,8 +19,14 @@ class JobMapper {
 
   private final JsonMapper json;
 
+  /** The job alone, for the engineer's own screens (no customer or plan details). */
   JobResponse toResponse(InstallationJob job) {
-    return response(job, true, null);
+    return response(job, null, true, null);
+  }
+
+  /** The job with its customer, plan and engineer name, for the office. */
+  JobResponse toResponse(InstallationJob job, JobDetails.Lookup details) {
+    return response(job, details, true, null);
   }
 
   /**
@@ -42,9 +49,14 @@ class JobMapper {
             null,
             null,
             null,
+            null,
+            null,
+            null,
+            null,
+            null,
             job.getVersion(),
             true)
-        : response(job, true, false);
+        : response(job, null, true, false);
   }
 
   String snapshotOf(AddressView address) {
@@ -62,7 +74,18 @@ class JobMapper {
     return json.writeValueAsString(snapshot);
   }
 
-  private JobResponse response(InstallationJob job, boolean withAddress, Boolean removed) {
+  /** The address copied onto the job when it was created. */
+  @SuppressWarnings("unchecked")
+  Map<String, Object> addressOf(InstallationJob job) {
+    return json.readValue(job.getAddressSnapshot(), Map.class);
+  }
+
+  private JobResponse response(
+      InstallationJob job,
+      JobDetails.@Nullable Lookup details,
+      boolean withAddress,
+      Boolean removed) {
+    boolean cancelled = job.getStatus() == JobStatus.CANCELLED;
     return new JobResponse(
         job.getId(),
         job.getJobNumber(),
@@ -71,17 +94,17 @@ class JobMapper {
         job.getBranchId(),
         job.getStatus().name(),
         job.getAssignedEngineerId(),
-        withAddress ? readSnapshot(job.getAddressSnapshot()) : null,
+        details == null ? null : details.userName(job.getAssignedEngineerId()),
+        details == null ? null : JobDetails.customerSummary(details.customer(job.getCustomerId())),
+        details == null ? null : JobDetails.serviceSummary(details.service(job.getServiceId())),
+        withAddress ? addressOf(job) : null,
         job.getScheduledStart(),
         job.getScheduledEnd(),
         job.getCompletedAt(),
+        job.getCancelReason(),
+        cancelled ? job.getUpdatedAt() : null,
         job.getVersion(),
         removed);
-  }
-
-  @SuppressWarnings("unchecked")
-  private Map<String, Object> readSnapshot(String value) {
-    return json.readValue(value, Map.class);
   }
 
   private static void put(Map<String, Object> map, String key, Object value) {

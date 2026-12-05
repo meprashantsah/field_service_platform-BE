@@ -8,7 +8,7 @@ Office staff manage installation jobs; engineers see their assigned jobs, includ
 ## In scope
 - `InstallationJob` aggregate: service id, customer id, **address snapshot copied at creation** (rule R1), branch, assigned engineer, scheduled window, `@Version`. State machine `SCHEDULED → ASSIGNED → IN_PROGRESS → COMPLETED`, plus `CANCELLED` (explicit transition table, illegal moves rejected). Conflicts are **not** a job state (they live on the completion submission, Phase 04).
 - Office APIs (see `docs/api/openapi.yaml`): create (`Idempotency-Key`, one open job per service by DB constraint → `409 JOB_ALREADY_EXISTS`), assign/reassign (engineer must hold a grant in the job's branch), reschedule, cancel (reason required). Every change bumps the version, writes `installation_job_assignment` history where relevant, and an audit record.
-- Engineer APIs: `GET /engineer/installation-jobs?updatedSince=` — only jobs assigned to the caller, branch-scoped; **tombstones** (`removed: true`) for jobs cancelled/reassigned since `updatedSince`; response carries `serverTime`. Job detail with `version` / `ETag`.
+- Engineer APIs: `GET /installation-jobs/mine?updatedSince=` — only jobs assigned to the caller, branch-scoped; **tombstones** (`removed: true`) for jobs cancelled/reassigned since `updatedSince`; response carries `serverTime`. Job detail with `version` / `ETag`.
 - Office list/detail with filters (status, date, engineer), paginated (default 20, max 100, sort allow-list).
 - Events (Modulith): `InstallationCancelled`, `InstallationAssigned` (small immutable records, ids only).
 - `InstallationFacade` with just what is needed (e.g. job status by service id).

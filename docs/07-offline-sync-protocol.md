@@ -12,10 +12,10 @@ The contract between the field app and the backend for installation work when co
 ## Client responsibilities
 | Step | What the app does |
 |---|---|
-| Pull | `GET /engineer/installation-jobs?updatedSince=<lastServerTime>`; store each job (`id`, `version`, `addressSnapshot`, schedule) and `serverTime` from the response. Items with `removed: true` are **tombstones** (cancelled or no longer yours): mark them locally and warn the engineer. |
+| Pull | `GET /installation-jobs/mine?updatedSince=<lastServerTime>`; store each job (`id`, `version`, `addressSnapshot`, schedule) and `serverTime` from the response. Items with `removed: true` are **tombstones** (cancelled or no longer yours): mark them locally and warn the engineer. |
 | Work offline | Persist a submission draft in IndexedDB: `syncId`, `baseVersion` (= stored job version), devices, materials, notes, `completedAtClient`, photos (blobs with a `clientFileId` and sha256). |
 | Upload evidence | For each photo: `POST /installation-jobs/{id}/evidence` (`clientFileId`, `kind`, `contentType`, `sizeBytes`) → signed URL → `PUT` the file to it with the returned headers → `POST …/evidence/{evidenceId}/uploaded` with the file's `sha256`. Safe to repeat (same `clientFileId` → same slot). Only confirmed files can be attached to a submission. |
-| Submit | `POST /installation-jobs/{id}/completions` (or the batch endpoint `POST /sync/installation-completions`, ≤ 50 items, always `207` with one result per item). Keep the draft until a definitive answer arrives. |
+| Submit | `POST /installation-jobs/{id}/completions` (or the batch endpoint `POST /installation-completions/batch`, ≤ 50 items, always `207` with one result per item). Keep the draft until a definitive answer arrives. |
 | Retry | On timeout/5xx/network error: retry **the same body** with exponential backoff + jitter. Never regenerate `syncId`. |
 | Queue order | Submit oldest first; one in-flight submission per job. |
 

@@ -28,7 +28,7 @@ Build stage `eclipse-temurin:25-jdk-alpine` runs `bootJar` (tests and lint run i
 Secrets are never committed; `.env` is git-ignored. In production they come from a secret manager and S3 works by changing the `STORAGE_*` values.
 
 ## API documentation
-springdoc serves the live OpenAPI at `/v3/api-docs` and Swagger UI at `/swagger-ui.html`; both are public because they describe the API and contain no data (restrict them at the proxy in production). `docs/api/openapi.yaml` is the committed, example-rich contract, and `OpenApiConsistencyTest` fails the build if the two disagree: every route the code serves must be in the file, and every documented operation that is not built must be marked `x-implementation: design-only`.
+springdoc serves the live OpenAPI at `/v3/api-docs` and Swagger UI at `/swagger-ui.html`; both are public because they describe the API and contain no data (restrict them at the proxy in production). `docs/api/openapi.yaml` is that output exported and committed; `OpenApiSpecTest` fails the build when it is out of date (refresh with `OPENAPI_UPDATE=true ./gradlew test --tests '*OpenApiSpecTest'`). The documentation itself is written in the `*Api` interfaces next to the controllers.
 
 ## CI (`.github/workflows/ci.yml`, GitHub Actions)
 Order: **lint → build and test → report upload → image → vulnerability scan**.

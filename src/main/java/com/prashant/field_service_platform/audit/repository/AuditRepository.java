@@ -20,7 +20,8 @@ import org.springframework.stereotype.Repository;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
- * Plain SQL on purpose: append-only inserts, a jsonb column and keyset paging (see CLAUDE.md §6).
+ * Plain SQL on purpose: append-only inserts, a jsonb column and keyset paging (see CLAUDE.md
+ * section 6).
  */
 @Repository
 @RequiredArgsConstructor

@@ -1,5 +1,7 @@
 package com.prashant.field_service_platform.installation.domain;
 
+import com.prashant.field_service_platform.installation.enums.ConflictReason;
+import com.prashant.field_service_platform.installation.enums.SubmissionStatus;
 import com.prashant.field_service_platform.shared.error.ConflictException;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;

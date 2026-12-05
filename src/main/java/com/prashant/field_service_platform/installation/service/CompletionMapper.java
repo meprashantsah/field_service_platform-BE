@@ -7,8 +7,10 @@ import com.prashant.field_service_platform.installation.domain.InstallationJob;
 import com.prashant.field_service_platform.installation.domain.InstallationMaterial;
 import com.prashant.field_service_platform.installation.dto.CompletionDetail;
 import com.prashant.field_service_platform.installation.dto.CompletionResponse;
+import com.prashant.field_service_platform.installation.enums.JobStatus;
 import com.prashant.field_service_platform.installation.repository.InstallationDeviceRepository;
 import com.prashant.field_service_platform.installation.repository.InstallationEvidenceRepository;
+import com.prashant.field_service_platform.installation.repository.InstallationJobRepository;
 import com.prashant.field_service_platform.installation.repository.InstallationMaterialRepository;
 import com.prashant.field_service_platform.shared.storage.FileStorage;
 import java.time.Duration;
@@ -31,6 +33,9 @@ class CompletionMapper {
   private final InstallationMaterialRepository materials;
   private final InstallationEvidenceRepository evidence;
   private final FileStorage storage;
+  private final InstallationJobRepository jobs;
+  private final JobMapper jobMapper;
+  private final JobDetails jobDetails;
 
   CompletionResponse toResponse(CompletionSubmission submission, InstallationJob job) {
     return new CompletionResponse(
@@ -58,18 +63,51 @@ class CompletionMapper {
         evidence.findBySubmissionIdIn(ids).stream()
             .collect(Collectors.groupingBy(InstallationEvidence::getSubmissionId));
 
+    Map<UUID, InstallationJob> jobRows =
+        jobs
+            .findAllById(
+                submissions.stream().map(CompletionSubmission::getJobId).distinct().toList())
+            .stream()
+            .collect(Collectors.toMap(InstallationJob::getId, j -> j));
+    JobDetails.Lookup lookup =
+        jobDetails.of(
+            jobRows.values(),
+            submissions.stream().map(CompletionSubmission::getEngineerId).toList());
+
     return submissions.stream()
         .map(s ->
             toDetail(
                 s,
+                jobContext(jobRows.get(s.getJobId()), lookup),
+                lookup.userName(s.getEngineerId()),
                 deviceRows.getOrDefault(s.getId(), List.of()),
                 materialRows.getOrDefault(s.getId(), List.of()),
                 evidenceRows.getOrDefault(s.getId(), List.of())))
         .toList();
   }
 
+  private CompletionDetail.JobContext jobContext(InstallationJob job, JobDetails.Lookup lookup) {
+    if (job == null) {
+      return null;
+    }
+    var customer = lookup.customer(job.getCustomerId());
+    var service = lookup.service(job.getServiceId());
+    boolean cancelled = job.getStatus() == JobStatus.CANCELLED;
+    return new CompletionDetail.JobContext(
+        job.getJobNumber(),
+        job.getStatus().name(),
+        customer == null ? null : customer.fullName(),
+        customer == null ? null : customer.phone(),
+        service == null ? null : service.planName(),
+        jobMapper.addressOf(job),
+        job.getCancelReason(),
+        cancelled ? job.getUpdatedAt() : null);
+  }
+
   private CompletionDetail toDetail(
       CompletionSubmission s,
+      CompletionDetail.JobContext job,
+      String engineerName,
       List<InstallationDevice> deviceRows,
       List<InstallationMaterial> materialRows,
       List<InstallationEvidence> evidenceRows) {
@@ -77,6 +115,8 @@ class CompletionMapper {
         s.getId(),
         s.getJobId(),
         s.getEngineerId(),
+        engineerName,
+        job,
         s.getSyncId(),
         s.getBaseVersion(),
         s.getStatus().name(),

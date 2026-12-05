@@ -8,7 +8,7 @@ flowchart TD
   end
 
   subgraph Field["Field engineer (mobile, may be offline)"]
-    B1["Pull assigned jobs<br/>GET /engineer/installation-jobs?updatedSince="] --> B2["Work on site offline:<br/>devices, materials, photos queued"]
+    B1["Pull assigned jobs<br/>GET /installation-jobs/mine?updatedSince="] --> B2["Work on site offline:<br/>devices, materials, photos queued"]
     B2 --> B3["Sync completion<br/>POST /installation-jobs/{id}/completions<br/>sync_id + base_version"]
   end
 

@@ -1,8 +1,8 @@
-/** Plans, subscriptions and services, read-only lookups for installation. Skeleton - Phase 02. */
+/** A customer's services: selling a plan at an address, and lookups for installation. */
 @NullMarked
 @ApplicationModule(
     displayName = "Subscription",
-    allowedDependencies = {"shared", "customer"})
+    allowedDependencies = {"shared", "customer::facade", "catalog::facade"})
 package com.prashant.field_service_platform.subscription;
 
 import org.jspecify.annotations.NullMarked;

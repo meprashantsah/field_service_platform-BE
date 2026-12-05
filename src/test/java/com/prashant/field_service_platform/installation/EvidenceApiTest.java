@@ -84,10 +84,10 @@ class EvidenceApiTest extends CompletionTestBase {
 
   @Test
   void register_isHiddenFromOtherEngineersAndOffice() throws Exception {
-    Job job = assignedJob("BR-SOUTH", MANAGER_SOUTH, ENGINEER_1);
+    Job job = assignedJob("BR-SOUTH", MANAGER_SOUTH, ENGINEER_2);
     String body = slotBody(UUID.randomUUID(), "image/jpeg", PHOTO.length);
 
-    mvc.perform(slotRequest(job.id(), ENGINEER_2, body)).andExpect(status().isNotFound());
+    mvc.perform(slotRequest(job.id(), ENGINEER_3, body)).andExpect(status().isNotFound());
     mvc.perform(slotRequest(job.id(), MANAGER_SOUTH, body)).andExpect(status().isForbidden());
   }
 

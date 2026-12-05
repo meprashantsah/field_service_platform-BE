@@ -1,6 +1,6 @@
 package com.prashant.field_service_platform.installation.dto;
 
-import com.prashant.field_service_platform.installation.domain.DeviceAction;
+import com.prashant.field_service_platform.installation.enums.DeviceAction;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Digits;
 import jakarta.validation.constraints.NotBlank;

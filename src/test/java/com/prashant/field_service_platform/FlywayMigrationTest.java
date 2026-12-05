@@ -12,7 +12,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 class FlywayMigrationTest extends AbstractPostgresIntegrationTest {
 
   private static final int EXPECTED_TABLES = 25;
-  private static final int EXPECTED_MIGRATIONS = 11;
+  private static final int EXPECTED_MIGRATIONS = 12;
 
   @Autowired private JdbcTemplate jdbc;
 

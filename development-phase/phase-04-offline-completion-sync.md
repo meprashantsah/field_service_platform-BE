@@ -16,7 +16,7 @@ An engineer completes a job (possibly offline) with device/material details and 
 - Validation: serial/MAC formats, positive quantities, duplicate serials in one request, counts limited (devices ≤ 50, materials ≤ 100, evidence ≤ 30); `completed_at_client` stored as data, server `received_at` used for ordering.
 - Office: list submissions per job, `POST /installation-completions/{id}/resolve` (`APPROVE` applies if still possible, else `409 SUBMISSION_NOT_REVIEWABLE`; `REJECT`), permissioned and audited.
 - Evidence: `POST …/evidence` creates an idempotent slot per `client_file_id` and returns a short-lived pre-signed URL (authorization check first); client uploads to the object store; `POST …/evidence/{id}/uploaded` verifies size/hash/content type. Non-guessable keys; type (JPEG/PNG/PDF) and size (≤ 10 MB) validated; unconfirmed slots expire.
-- Batch `POST /sync/installation-completions` (≤ 50, `207` per-item) — optional.
+- Batch `POST /installation-completions/batch` (≤ 50, `207` per-item) — optional.
 - Never hold a DB transaction across a storage call.
 
 ## Out of scope

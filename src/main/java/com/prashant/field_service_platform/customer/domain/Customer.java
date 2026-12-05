@@ -4,12 +4,13 @@ import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
+import java.time.Instant;
 import java.util.UUID;
 import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 
-/** A customer, owned by exactly one branch. Read-only in this phase. */
+/** A customer, owned by exactly one branch. Written with SQL (CustomerWriteRepository). */
 @Entity
 @Table(name = "customer_customer")
 @Getter
@@ -30,4 +31,8 @@ public class Customer {
   private String email;
   private String phone;
   private String status;
+  private String type;
+
+  @Column(name = "created_at")
+  private Instant createdAt;
 }

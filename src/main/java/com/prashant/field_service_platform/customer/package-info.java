@@ -1,8 +1,8 @@
-/** Customers and addresses, read-only lookups for installation. Skeleton - Phase 02. */
+/** Customers and their addresses: registering them, and lookups for other modules. */
 @NullMarked
 @ApplicationModule(
     displayName = "Customer",
-    allowedDependencies = {"shared", "branch"})
+    allowedDependencies = {"shared", "branch::facade"})
 package com.prashant.field_service_platform.customer;
 
 import org.jspecify.annotations.NullMarked;

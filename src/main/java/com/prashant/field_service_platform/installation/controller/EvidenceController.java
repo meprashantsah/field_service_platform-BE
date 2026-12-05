@@ -18,24 +18,25 @@ import org.springframework.web.bind.annotation.RestController;
 @RestController
 @RequestMapping("/api/v1/installation-jobs/{jobId}/evidence")
 @RequiredArgsConstructor
-class EvidenceController {
+class EvidenceController implements EvidenceApi {
 
   private final EvidenceService service;
 
-  /** Repeating the call with the same clientFileId returns the same slot (200). */
+  @Override
   @PostMapping
   @PreAuthorize("hasAuthority('installation:complete')")
-  EvidenceSlotResponse register(
+  public EvidenceSlotResponse register(
       @PathVariable UUID jobId, @Valid @RequestBody EvidenceSlotRequest request) {
     return service.register(jobId, request);
   }
 
+  @Override
   @PostMapping("/{evidenceId}/uploaded")
   @PreAuthorize("hasAuthority('installation:complete')")
-  EvidenceSlotResponse uploaded(
+  public EvidenceSlotResponse uploaded(
       @PathVariable UUID jobId,
       @PathVariable UUID evidenceId,
       @Valid @RequestBody EvidenceUploadedRequest request) {
-    return service.confirm(jobId, evidenceId, request.sha256());
+    return service.confirm(jobId, evidenceId, request);
   }
 }

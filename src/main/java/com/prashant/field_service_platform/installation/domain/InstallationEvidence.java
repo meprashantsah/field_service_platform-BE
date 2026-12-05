@@ -1,5 +1,7 @@
 package com.prashant.field_service_platform.installation.domain;
 
+import com.prashant.field_service_platform.installation.enums.EvidenceKind;
+import com.prashant.field_service_platform.installation.enums.EvidenceStatus;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;

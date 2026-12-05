@@ -17,13 +17,14 @@ import org.springframework.http.MediaType;
 /** The pickers behind the office's create-job and assign forms. */
 class LookupApiTest extends AbstractPostgresIntegrationTest {
 
-  private static final String SERVICES = "/api/v1/installation-lookups/pending-services";
-  private static final String ENGINEERS = "/api/v1/installation-lookups/engineers";
+  private static final String SERVICES = "/api/v1/installation-jobs/pending-services";
+  private static final String ENGINEERS = "/api/v1/users/engineers";
 
   private static final String MANAGER_NORTH = "manager.north@example.test";
   private static final String MANAGER_SOUTH = "manager.south@example.test";
-  private static final String ENGINEER_1 = "engineer1@example.test"; // north and south
-  private static final String ENGINEER_2 = "engineer2@example.test"; // south only
+  private static final String ENGINEER_1 = "engineer1@example.test"; // north
+  private static final String ENGINEER_2 = "engineer2@example.test"; // south
+  private static final String ENGINEER_3 = "engineer3@example.test"; // south
 
   @BeforeEach
   void cleanJobs() {
@@ -60,6 +61,23 @@ class LookupApiTest extends AbstractPostgresIntegrationTest {
   }
 
   @Test
+  void pendingServices_showWhatTheManagerNeedsToChooseOne() throws Exception {
+    String body = fetch(SERVICES, MANAGER_NORTH);
+
+    assertThat(JsonPath.<List<String>>read(body, "$.items[*].planName"))
+        .allSatisfy(name -> assertThat(name).isNotBlank());
+    assertThat(JsonPath.<List<String>>read(body, "$.items[*].priceAmount"))
+        .allSatisfy(price -> assertThat(price).matches("\\d+\\.\\d{2}"));
+    assertThat(JsonPath.<List<String>>read(body, "$.items[*].customerPhone"))
+        .allSatisfy(phone -> assertThat(phone).isNotBlank());
+    assertThat(JsonPath.<List<String>>read(body, "$.items[*].address.line1"))
+        .allSatisfy(line -> assertThat(line).isNotBlank());
+    assertThat(JsonPath.<List<String>>read(body, "$.items[*].address.city"))
+        .allSatisfy(city -> assertThat(city).isNotBlank());
+    assertThat(JsonPath.<List<Boolean>>read(body, "$.items[*].paymentRequired")).hasSize(2);
+  }
+
+  @Test
   void pendingServices_arePaged() throws Exception {
     String body = fetch(SERVICES + "?size=1", MANAGER_NORTH);
 
@@ -88,7 +106,7 @@ class LookupApiTest extends AbstractPostgresIntegrationTest {
 
     assertThat(north).containsExactly(userId(ENGINEER_1).toString());
     assertThat(south)
-        .containsExactlyInAnyOrder(userId(ENGINEER_1).toString(), userId(ENGINEER_2).toString());
+        .containsExactlyInAnyOrder(userId(ENGINEER_2).toString(), userId(ENGINEER_3).toString());
   }
 
   @Test
@@ -101,7 +119,7 @@ class LookupApiTest extends AbstractPostgresIntegrationTest {
           JsonPath.read(
               fetch(ENGINEERS + "?branchId=" + branchId("BR-SOUTH"), MANAGER_SOUTH), "$[*].id");
 
-      assertThat(south).containsExactly(userId(ENGINEER_1).toString());
+      assertThat(south).containsExactly(userId(ENGINEER_3).toString());
     } finally {
       jdbc.sql("UPDATE identity_user SET status = 'ACTIVE' WHERE email = :email")
           .param("email", ENGINEER_2)

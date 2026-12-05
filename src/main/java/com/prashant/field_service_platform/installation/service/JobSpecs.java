@@ -1,7 +1,7 @@
 package com.prashant.field_service_platform.installation.service;
 
 import com.prashant.field_service_platform.installation.domain.InstallationJob;
-import com.prashant.field_service_platform.installation.domain.JobStatus;
+import com.prashant.field_service_platform.installation.enums.JobStatus;
 import com.prashant.field_service_platform.shared.error.NotFoundException;
 import com.prashant.field_service_platform.shared.security.BranchScopeSpecification;
 import com.prashant.field_service_platform.shared.security.CurrentUser;
@@ -57,6 +57,13 @@ final class JobSpecs {
         engineerId == null
             ? builder.conjunction()
             : builder.equal(root.get("assignedEngineerId"), engineerId);
+  }
+
+  static Specification<InstallationJob> forCustomer(@Nullable UUID customerId) {
+    return (root, query, builder) ->
+        customerId == null
+            ? builder.conjunction()
+            : builder.equal(root.get("customerId"), customerId);
   }
 
   static Specification<InstallationJob> scheduledFrom(@Nullable Instant from) {

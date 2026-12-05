@@ -34,18 +34,18 @@ Covers assignment section 2 (ER diagram, SQL schema/migrations, duplicate and cr
 | Table | Purpose | Key columns / notes | Status |
 |---|---|---|---|
 | `customer_customer` | The people or companies who buy services. | human number `customer_number`, `branch_id` (owner branch), `type`, `full_name`, `email`, `phone`, unique `(branch_id, phone)` to stop duplicates, unique `(id, branch_id)` as the target of composite FKs | Seed + read |
-| `customer_service_address` | The addresses where services are installed. A customer can have many, and changing one never affects the others (rule R1). | composite FK `(customer_id, branch_id)`, `label`, address fields, optional `latitude` / `longitude`, `access_notes`, `status` | Seed + read |
+| `customer_service_address` | The addresses where services are installed. A customer can have many, and changing one never affects the others (rule R1). | composite FK `(customer_id, branch_id)`, `label`, address fields, optional `latitude` / `longitude`, `access_notes`, `status` | Built (registered through the API) |
 
 ### catalog (`V5`)
 | Table | Purpose | Key columns / notes | Status |
 |---|---|---|---|
-| `catalog_plan` | A sellable package (e.g. "Fibre 100 Mbps"), identified by a stable code. Holds no price. | `code` (unique), `name`, `status` | Design |
-| `catalog_plan_version` | The commercial terms of a plan at a point in time. A published version never changes; a price or benefit change creates a new version (rule R6). | `version_number`, `status` (DRAFT / PUBLISHED / RETIRED), `price_amount` + `currency`, `billing_period`, `contract_months`, `installation_required` / `payment_required` (drive the activation checks), `benefits` (jsonb), trigger `catalog_plan_version_guard` blocks edits after publishing | Design |
+| `catalog_plan` | A sellable package (e.g. "Fibre 100 Mbps"), identified by a stable code. Holds no price. | `code` (unique), `name`, `status` | Built |
+| `catalog_plan_version` | The commercial terms of a plan at a point in time. A published version never changes; a price or benefit change creates a new version (rule R6). | `version_number`, `status` (DRAFT / PUBLISHED / RETIRED), `price_amount` + `currency`, `billing_period`, `contract_months`, `installation_required` / `payment_required` (drive the activation checks), `benefits` (jsonb), trigger `catalog_plan_version_guard` blocks edits after publishing | Built |
 
 ### subscription (`V6`)
 | Table | Purpose | Key columns / notes | Status |
 |---|---|---|---|
-| `subscription_service` | One service a customer bought, at one address, on one plan version. Each service is an independent row (rule R1) and carries a **copy of the terms** it was sold under, so later price changes do not affect it. | `service_number`, composite FKs to customer and address, `plan_version_id`, `terms_*` snapshot columns, `status` (PENDING / ACTIVE / SUSPENDED / CANCELLED), `activated_at`, `cancel_reason`; checks keep status and timestamps consistent | Seed + read |
+| `subscription_service` | One service a customer bought, at one address, on one plan version. Each service is an independent row (rule R1) and carries a **copy of the terms** it was sold under, so later price changes do not affect it. | `service_number`, composite FKs to customer and address, `plan_version_id`, `terms_*` snapshot columns, `status` (PENDING / ACTIVE / SUSPENDED / CANCELLED), `activated_at`, `cancel_reason`; checks keep status and timestamps consistent | Built (created through the API; the lifecycle is design) |
 | `subscription_terms_change` | The recorded, approved change of an existing service's terms. Without a row here, the terms of a service cannot move (rule R6). | `from_plan_version_id` → `to_plan_version_id`, `old_terms` / `new_terms` (jsonb), `reason`, `effective_date`, `requested_by` / `approved_by` (must differ), `status` | Design |
 | `subscription_activation_override` | An explicitly approved bypass of one activation check (installation or payment) (rule R4). It is its own record, never a flag on the service. | `check_code`, `reason`, `requested_by` / `approved_by` (must differ), `status`, `expires_at`, `consumed_at`; at most one open override per service and check | Design |
 

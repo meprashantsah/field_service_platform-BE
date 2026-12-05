@@ -1,16 +1,19 @@
 package com.prashant.field_service_platform.installation.service;
 
 import com.prashant.field_service_platform.installation.domain.CompletionSubmission;
-import com.prashant.field_service_platform.installation.domain.ConflictReason;
 import com.prashant.field_service_platform.installation.domain.InstallationDevice;
 import com.prashant.field_service_platform.installation.domain.InstallationEvidence;
 import com.prashant.field_service_platform.installation.domain.InstallationJob;
 import com.prashant.field_service_platform.installation.domain.InstallationMaterial;
-import com.prashant.field_service_platform.installation.domain.SubmissionStatus;
+import com.prashant.field_service_platform.installation.dto.BatchCompletionRequest;
+import com.prashant.field_service_platform.installation.dto.BatchCompletionResponse;
 import com.prashant.field_service_platform.installation.dto.CompletionDetail;
+import com.prashant.field_service_platform.installation.dto.CompletionOutcome;
 import com.prashant.field_service_platform.installation.dto.CompletionRequest;
 import com.prashant.field_service_platform.installation.dto.CompletionResponse;
 import com.prashant.field_service_platform.installation.dto.ResolveRequest;
+import com.prashant.field_service_platform.installation.enums.ConflictReason;
+import com.prashant.field_service_platform.installation.enums.SubmissionStatus;
 import com.prashant.field_service_platform.installation.events.InstallationCompleted;
 import com.prashant.field_service_platform.installation.events.InstallationNeedsReview;
 import com.prashant.field_service_platform.installation.repository.CompletionSubmissionRepository;
@@ -20,6 +23,7 @@ import com.prashant.field_service_platform.installation.repository.InstallationJ
 import com.prashant.field_service_platform.installation.repository.InstallationMaterialRepository;
 import com.prashant.field_service_platform.shared.audit.AuditEntry;
 import com.prashant.field_service_platform.shared.audit.AuditPort;
+import com.prashant.field_service_platform.shared.error.ApplicationException;
 import com.prashant.field_service_platform.shared.error.BusinessRuleViolation;
 import com.prashant.field_service_platform.shared.error.ConflictException;
 import com.prashant.field_service_platform.shared.error.NotFoundException;
@@ -27,28 +31,33 @@ import com.prashant.field_service_platform.shared.paging.PageQuery;
 import com.prashant.field_service_platform.shared.paging.PageResponse;
 import com.prashant.field_service_platform.shared.security.BranchScopeSpecification;
 import com.prashant.field_service_platform.shared.security.CurrentUser;
+import com.prashant.field_service_platform.shared.web.Problems;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Clock;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
+import org.jspecify.annotations.Nullable;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.jpa.domain.Specification;
-import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
@@ -62,21 +71,8 @@ import tools.jackson.databind.json.JsonMapper;
 @Transactional
 public class CompletionService {
 
-  /** What a submit did. {@code replayed}: this sync id was already stored, nothing new happened. */
-  public record Outcome(CompletionResponse result, boolean replayed) {
-
-    public boolean needsReview() {
-      return SubmissionStatus.NEEDS_REVIEW.name().equals(result.status());
-    }
-
-    /** 409 when parked for review (even on a replay), else 201 when new and 200 when replayed. */
-    public HttpStatus httpStatus() {
-      if (needsReview()) {
-        return HttpStatus.CONFLICT;
-      }
-      return replayed ? HttpStatus.OK : HttpStatus.CREATED;
-    }
-  }
+  // Oldest first, so the review queue is worked in the order things arrived.
+  private static final Sort OLDEST_FIRST = Sort.by("receivedAt");
 
   private final InstallationJobRepository jobs;
   private final CompletionSubmissionRepository submissions;
@@ -88,9 +84,10 @@ public class CompletionService {
   private final AuditPort audit;
   private final ApplicationEventPublisher events;
   private final JsonMapper json;
+  private final TransactionTemplate tx;
   private final Clock clock;
 
-  public Outcome submit(UUID jobId, CompletionRequest request) {
+  public CompletionOutcome submit(UUID jobId, CompletionRequest request) {
     CurrentUser user = CurrentUser.current();
     access.requireEngineerOn(jobId, user);
     String requestHash = hashOf(request);
@@ -145,8 +142,44 @@ public class CompletionService {
             ? "installation.completion.applied"
             : "installation.completion.needs-review",
         submission,
-        summary(submission, "jobVersion", job.getVersion()));
-    return new Outcome(result, false);
+        summary(submission, job, "jobVersion", job.getVersion()));
+    return new CompletionOutcome(result, false);
+  }
+
+  /**
+   * The field app's catch-up call after being offline. Runs each completion as its own transaction,
+   * in order, so one bad item never blocks the others. Deliberately not in a transaction of its
+   * own: a failure rolls back only that item.
+   */
+  @Transactional(propagation = Propagation.NOT_SUPPORTED)
+  public BatchCompletionResponse submitBatch(BatchCompletionRequest request) {
+    List<BatchCompletionResponse.Item> results = new ArrayList<>();
+    for (BatchCompletionRequest.Item item : request.items()) {
+      results.add(submitOne(item));
+    }
+    return new BatchCompletionResponse(results);
+  }
+
+  private BatchCompletionResponse.Item submitOne(BatchCompletionRequest.Item item) {
+    try {
+      CompletionOutcome outcome =
+          Objects.requireNonNull(tx.execute(status -> submit(item.jobId(), item.completion())));
+      return new BatchCompletionResponse.Item(
+          item.jobId(),
+          item.completion().syncId(),
+          outcome.httpStatus().value(),
+          outcome.result(),
+          outcome.needsReview() ? "COMPLETION_NEEDS_REVIEW" : null,
+          null);
+    } catch (ApplicationException e) {
+      return new BatchCompletionResponse.Item(
+          item.jobId(),
+          item.completion().syncId(),
+          Problems.statusOf(e).value(),
+          null,
+          e.getCode(),
+          e.getMessage());
+    }
   }
 
   /**
@@ -179,7 +212,7 @@ public class CompletionService {
     }
     submissions.saveAndFlush(submission);
 
-    Map<String, Object> summary = summary(submission, "statusBefore", statusBefore);
+    Map<String, Object> summary = summary(submission, job, "statusBefore", statusBefore);
     summary.put("decision", request.decision().name());
     record(
         "installation.completion." + request.decision().name().toLowerCase(Locale.ROOT),
@@ -189,7 +222,9 @@ public class CompletionService {
   }
 
   @Transactional(readOnly = true)
-  public PageResponse<CompletionDetail> listForJob(UUID jobId, PageQuery page) {
+  public PageResponse<CompletionDetail> listForJob(
+      UUID jobId, @Nullable Integer pageNumber, @Nullable Integer size) {
+    PageQuery page = PageQuery.parse(pageNumber, size, OLDEST_FIRST);
     access.requireOfficeRead(jobId, CurrentUser.current());
     return page(
         Specification.<CompletionSubmission>where(
@@ -199,7 +234,9 @@ public class CompletionService {
 
   /** The review queue: submissions in the caller's review branches, oldest first. */
   @Transactional(readOnly = true)
-  public PageResponse<CompletionDetail> queue(SubmissionStatus status, PageQuery page) {
+  public PageResponse<CompletionDetail> queue(
+      SubmissionStatus status, @Nullable Integer pageNumber, @Nullable Integer size) {
+    PageQuery page = PageQuery.parse(pageNumber, size, OLDEST_FIRST);
     CurrentUser user = CurrentUser.current();
     Specification<CompletionSubmission> spec =
         BranchScopeSpecification.<CompletionSubmission>inBranches(
@@ -222,14 +259,16 @@ public class CompletionService {
         result.getTotalPages());
   }
 
-  private Outcome replay(CompletionSubmission stored, CurrentUser user, String requestHash) {
+  private CompletionOutcome replay(
+      CompletionSubmission stored, CurrentUser user, String requestHash) {
     if (!stored.getEngineerId().equals(user.userId())
         || !stored.getRequestHash().equals(requestHash)
         || stored.getResultSnapshot() == null) {
       throw new ConflictException(
           "SYNC_ID_REUSED", "This sync id was already used for a different completion.");
     }
-    return new Outcome(json.readValue(stored.getResultSnapshot(), CompletionResponse.class), true);
+    return new CompletionOutcome(
+        json.readValue(stored.getResultSnapshot(), CompletionResponse.class), true);
   }
 
   private static void requireUniqueSerials(CompletionRequest request) {
@@ -314,8 +353,9 @@ public class CompletionService {
   }
 
   private static Map<String, Object> summary(
-      CompletionSubmission submission, String extraKey, Object extraValue) {
+      CompletionSubmission submission, InstallationJob job, String extraKey, Object extraValue) {
     Map<String, Object> summary = new LinkedHashMap<>();
+    summary.put("jobNumber", job.getJobNumber());
     summary.put("syncId", submission.getSyncId().toString());
     summary.put("engineerId", submission.getEngineerId().toString());
     summary.put("status", submission.getStatus().name());

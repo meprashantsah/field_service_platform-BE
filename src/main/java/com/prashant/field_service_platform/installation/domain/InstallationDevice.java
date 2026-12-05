@@ -1,5 +1,6 @@
 package com.prashant.field_service_platform.installation.domain;
 
+import com.prashant.field_service_platform.installation.enums.DeviceAction;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;

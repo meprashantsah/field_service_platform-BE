@@ -24,8 +24,8 @@ Update **Status** as work progresses (`Not started` → `In progress` → `Done`
 |---|---|---|
 | Foundation, identity, branch scope, audit, idempotency | ✅ | |
 | Installation jobs, completion, offline sync, conflicts, evidence | ✅ | |
-| Customer, subscription (+ terms snapshot) | read-only lookups over **seeded** data | CRUD, terms changes, activation gate, overrides |
-| Plans / catalog | | versioning (schema + docs) |
+| Customer, subscription (+ terms snapshot) | register customer + address, add address, search, sell a plan (terms copied), lookups | editing, terms changes, activation gate, overrides |
+| Plans / catalog | list of plans for sale; admin creates plans, saves drafts and publishes versions | retiring plans or versions |
 | Billing / payments / provider callbacks | | invoices, idempotent payments, provider-event dedupe |
 | Notifications | | event-driven email/SMS |
 | RabbitMQ | | outbox relay, consumers |

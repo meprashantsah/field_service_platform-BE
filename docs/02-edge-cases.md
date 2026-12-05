@@ -43,7 +43,7 @@ Everything marked *(verified)* was exercised against a real PostgreSQL 17 with t
 
 **Rule.** A completion is applied only if the job is still completable **by that engineer** and unchanged since the version they saw (`baseVersion`). Otherwise it is **neither silently applied nor silently dropped**: stored as `NEEDS_REVIEW` with all evidence, the engineer gets a clear `409`, and the office decides. A repeated sync returns the original result. Full protocol: [07-offline-sync-protocol.md](07-offline-sync-protocol.md); [sequence](diagrams/exports/02-seq-offline-completion-sync.png).
 
-**API.** `POST /installation-jobs/{id}/completions` with `syncId` + `baseVersion`; `GET /engineer/installation-jobs?updatedSince=` returns assigned jobs **and tombstones** for jobs removed/changed, so the app learns about cancellations; `POST /installation-completions/{id}/resolve` for the office; evidence uploaded separately and idempotently per `clientFileId`.
+**API.** `POST /installation-jobs/{id}/completions` with `syncId` + `baseVersion`; `GET /installation-jobs/mine?updatedSince=` returns assigned jobs **and tombstones** for jobs removed/changed, so the app learns about cancellations; `POST /installation-completions/{id}/resolve` for the office; evidence uploaded separately and idempotently per `clientFileId`.
 
 **Database.** `installation_completion_submission UNIQUE (job_id, sync_id)` *(verified)*; partial unique "one effective submission per job" (`APPLIED`/`APPROVED`) *(verified)*; `CHECK NEEDS_REVIEW ⇒ conflict_reason` *(verified)*; `installation_evidence UNIQUE (job_id, client_file_id)` *(verified)*; `job.version` optimistic lock; `ASSIGNED/IN_PROGRESS/COMPLETED ⇒ assigned_engineer_id NOT NULL` *(verified)*; one completed job per service.
 
@@ -77,7 +77,7 @@ Everything marked *(verified)* was exercised against a real PostgreSQL 17 with t
 
 **Tests.** User in branch A requests branch B's customer/service/job/invoice/payment by ID → 404 for every resource type; list endpoints return only own branches; `branchId` filter outside scope returns empty/404; engineer cannot read an unassigned job; token tampering rejected.
 
-**Cannot assume:** can staff work in several branches (interim: yes via multiple grants); can an engineer be loaned to another branch (interim: needs a grant); does `ADMIN` see customer data (interim: **no** — admin manages branches/users/plans and needs a branch grant for operations); the exact permission matrix (**Q9**; initial matrix seeded in the identity migration).
+**Cannot assume:** can staff work in several branches (decided: no — manager, office staff and field engineer have exactly one branch; only an administrator may hold several); can an engineer be loaned to another branch (interim: needs a grant); does `ADMIN` see customer data (interim: **no** — admin manages branches/users/plans and needs a branch grant for operations); the exact permission matrix (**Q9**; initial matrix seeded in the identity migration).
 
 ---
 

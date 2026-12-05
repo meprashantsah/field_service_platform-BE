@@ -1,5 +1,6 @@
 package com.prashant.field_service_platform.shared.paging;
 
+import com.prashant.field_service_platform.shared.error.InvalidRequestException;
 import java.util.Set;
 import org.jspecify.annotations.Nullable;
 import org.springframework.data.domain.PageRequest;
@@ -50,6 +51,26 @@ public record PageQuery(int page, int size, Sort sort) {
       sort = descending ? Sort.by(sortProperty).descending() : Sort.by(sortProperty).ascending();
     }
     return new PageQuery(page == null ? 0 : page, size == null ? DEFAULT_SIZE : size, sort);
+  }
+
+  /** Like {@link #of}, but a bad value is reported as a 400 {@code INVALID_PAGE_REQUEST}. */
+  public static PageQuery parse(
+      @Nullable Integer page,
+      @Nullable Integer size,
+      @Nullable String sortProperty,
+      boolean descending,
+      Set<String> allowedSorts,
+      Sort defaultSort) {
+    try {
+      return of(page, size, sortProperty, descending, allowedSorts, defaultSort);
+    } catch (IllegalArgumentException e) {
+      throw new InvalidRequestException("INVALID_PAGE_REQUEST", e.getMessage());
+    }
+  }
+
+  /** The default sort only: for lists that cannot be re-sorted by the client. */
+  public static PageQuery parse(@Nullable Integer page, @Nullable Integer size, Sort defaultSort) {
+    return parse(page, size, null, false, Set.of(), defaultSort);
   }
 
   public Pageable toPageable() {

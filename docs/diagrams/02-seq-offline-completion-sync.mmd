@@ -7,7 +7,7 @@ sequenceDiagram
   participant S3 as Object storage
   actor Ofc as Office user
 
-  Eng->>API: GET /engineer/installation-jobs?updatedSince=T0
+  Eng->>API: GET /installation-jobs/mine?updatedSince=T0
   API->>DB: jobs assigned to me (+ recently unassigned = tombstones)
   API-->>Eng: job J (version 3, address snapshot)
   Note over Eng: goes offline, completes the install,<br/>queues submission S1 {sync_id, base_version=3, devices, materials, photos}

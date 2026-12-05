@@ -9,6 +9,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.jayway.jsonpath.JsonPath;
+import com.prashant.field_service_platform.installation.facade.InstallationFacade;
 import com.prashant.field_service_platform.shared.security.CurrentUser;
 import com.prashant.field_service_platform.shared.security.CurrentUser.BranchAccess;
 import com.prashant.field_service_platform.support.AbstractPostgresIntegrationTest;
@@ -37,15 +38,16 @@ import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilde
 class InstallationApiTest extends AbstractPostgresIntegrationTest {
 
   private static final String JOBS = "/api/v1/installation-jobs";
-  private static final String MINE = "/api/v1/engineer/installation-jobs";
+  private static final String MINE = "/api/v1/installation-jobs/mine";
   private static final String START = "2026-12-05T05:00:00Z";
   private static final String END = "2026-12-05T07:00:00Z";
 
   private static final String MANAGER_NORTH = "manager.north@example.test";
   private static final String MANAGER_SOUTH = "manager.south@example.test";
   private static final String OFFICE_NORTH = "office.north@example.test";
-  private static final String ENGINEER_1 = "engineer1@example.test"; // north and south
-  private static final String ENGINEER_2 = "engineer2@example.test"; // south only
+  private static final String ENGINEER_1 = "engineer1@example.test"; // north
+  private static final String ENGINEER_2 = "engineer2@example.test"; // south
+  private static final String ENGINEER_3 = "engineer3@example.test"; // south
 
   @Autowired private InstallationFacade facade;
 
@@ -233,8 +235,8 @@ class InstallationApiTest extends AbstractPostgresIntegrationTest {
   void assign_twoChangesAtOnceWithTheSameVersionLeaveOneWinner() throws Exception {
     String jobId = idOf(create(token(MANAGER_SOUTH), serviceId("BR-SOUTH", 0)));
     String token = token(MANAGER_SOUTH);
-    UUID first = userId(ENGINEER_1);
-    UUID second = userId(ENGINEER_2);
+    UUID first = userId(ENGINEER_2);
+    UUID second = userId(ENGINEER_3);
 
     List<Callable<Integer>> calls =
         List.of(
@@ -249,19 +251,19 @@ class InstallationApiTest extends AbstractPostgresIntegrationTest {
   @Test
   void reassign_keepsHistoryAndTheOldEngineerSeesATombstone() throws Exception {
     String jobId = idOf(create(token(MANAGER_SOUTH), serviceId("BR-SOUTH", 0)));
-    assign(jobId, token(MANAGER_SOUTH), 0, userId(ENGINEER_1)).andExpect(status().isOk());
-    String since = serverTime(pull(token(ENGINEER_1), null));
+    assign(jobId, token(MANAGER_SOUTH), 0, userId(ENGINEER_2)).andExpect(status().isOk());
+    String since = serverTime(pull(token(ENGINEER_2), null));
 
-    assign(jobId, token(MANAGER_SOUTH), 1, userId(ENGINEER_2)).andExpect(status().isOk());
+    assign(jobId, token(MANAGER_SOUTH), 1, userId(ENGINEER_3)).andExpect(status().isOk());
 
-    mvc.perform(pullRequest(token(ENGINEER_1), since))
+    mvc.perform(pullRequest(token(ENGINEER_2), since))
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.items.length()").value(1))
         .andExpect(jsonPath("$.items[0].id").value(jobId))
         .andExpect(jsonPath("$.items[0].removed").value(true))
         .andExpect(jsonPath("$.items[0].addressSnapshot").doesNotExist())
         .andExpect(jsonPath("$.items[0].assignedEngineerId").doesNotExist());
-    mvc.perform(pullRequest(token(ENGINEER_2), null))
+    mvc.perform(pullRequest(token(ENGINEER_3), null))
         .andExpect(jsonPath("$.items[0].id").value(jobId))
         .andExpect(jsonPath("$.items[0].removed").value(false))
         .andExpect(jsonPath("$.items[0].addressSnapshot.city").value("Bengaluru"));
@@ -442,6 +444,94 @@ class InstallationApiTest extends AbstractPostgresIntegrationTest {
     mvc.perform(get(JOBS)).andExpect(status().isUnauthorized());
   }
 
+  // ---------------------------------------------------------------- office details and summary
+
+  @Test
+  void officeReads_includeTheCustomerPlanAndEngineerName() throws Exception {
+    String id = idOf(create(token(MANAGER_NORTH), serviceId("BR-NORTH", 0)));
+    assign(id, token(MANAGER_NORTH), 0, userId(ENGINEER_1)).andExpect(status().isOk());
+
+    mvc.perform(get(JOBS + "/" + id).header("Authorization", bearer(token(MANAGER_NORTH))))
+        .andExpect(jsonPath("$.assignedEngineerName").isNotEmpty())
+        .andExpect(jsonPath("$.customer.name").isNotEmpty())
+        .andExpect(jsonPath("$.customer.phone").isNotEmpty())
+        .andExpect(jsonPath("$.service.planName").isNotEmpty())
+        .andExpect(
+            jsonPath("$.service.priceAmount")
+                .value(org.hamcrest.Matchers.matchesPattern("\\d+\\.\\d{2}")))
+        .andExpect(jsonPath("$.service.installationRequired").value(true))
+        .andExpect(jsonPath("$.cancelReason").doesNotExist());
+    mvc.perform(get(JOBS).header("Authorization", bearer(token(MANAGER_NORTH))))
+        .andExpect(jsonPath("$.items[0].customer.name").isNotEmpty())
+        .andExpect(jsonPath("$.items[0].service.planName").isNotEmpty())
+        .andExpect(jsonPath("$.items[0].assignedEngineerName").isNotEmpty());
+  }
+
+  @Test
+  void cancelledJob_showsTheReasonAndWhen() throws Exception {
+    String id = idOf(create(token(MANAGER_NORTH), serviceId("BR-NORTH", 0)));
+    cancel(id, token(MANAGER_NORTH), 0, "Customer changed their mind").andExpect(status().isOk());
+
+    mvc.perform(get(JOBS + "/" + id).header("Authorization", bearer(token(MANAGER_NORTH))))
+        .andExpect(jsonPath("$.status").value("CANCELLED"))
+        .andExpect(jsonPath("$.cancelReason").value("Customer changed their mind"))
+        .andExpect(jsonPath("$.cancelledAt").isNotEmpty());
+  }
+
+  @Test
+  void engineerPull_doesNotCarryCustomerOrPlanDetails() throws Exception {
+    String id = idOf(create(token(MANAGER_NORTH), serviceId("BR-NORTH", 0)));
+    assign(id, token(MANAGER_NORTH), 0, userId(ENGINEER_1)).andExpect(status().isOk());
+
+    mvc.perform(pullRequest(token(ENGINEER_1), null))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.items[0].id").value(id))
+        .andExpect(jsonPath("$.items[0].customer").doesNotExist())
+        .andExpect(jsonPath("$.items[0].service").doesNotExist())
+        .andExpect(jsonPath("$.items[0].assignedEngineerName").doesNotExist());
+  }
+
+  @Test
+  void list_canBeNarrowedToOneCustomer() throws Exception {
+    UUID first = serviceId("BR-NORTH", 0);
+    create(token(MANAGER_NORTH), first);
+    create(token(MANAGER_NORTH), serviceId("BR-NORTH", 1));
+    UUID customer = customerOf(first);
+
+    String body = list(token(MANAGER_NORTH), "?customerId=" + customer);
+
+    assertThat(JsonPath.<List<String>>read(body, "$.items[*].serviceId"))
+        .contains(first.toString());
+    assertThat(JsonPath.<List<String>>read(body, "$.items[*].customerId"))
+        .containsOnly(customer.toString());
+    assertThat(
+            JsonPath.<Integer>read(
+                list(token(MANAGER_SOUTH), "?customerId=" + customer), "$.totalItems"))
+        .isZero();
+  }
+
+  @Test
+  void summary_countsJobsAndWaitingServicesInMyBranchesOnly() throws Exception {
+    String first = idOf(create(token(MANAGER_NORTH), serviceId("BR-NORTH", 0)));
+    assign(first, token(MANAGER_NORTH), 0, userId(ENGINEER_1)).andExpect(status().isOk());
+    create(token(MANAGER_SOUTH), serviceId("BR-SOUTH", 0));
+
+    mvc.perform(get(JOBS + "/summary").header("Authorization", bearer(token(MANAGER_NORTH))))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.waitingForJob").value(1))
+        .andExpect(jsonPath("$.assigned").value(1))
+        .andExpect(jsonPath("$.scheduled").value(0))
+        .andExpect(jsonPath("$.inProgress").value(0))
+        .andExpect(jsonPath("$.completed").value(0))
+        .andExpect(jsonPath("$.cancelled").value(0))
+        .andExpect(jsonPath("$.reportsToReview").value(0));
+    mvc.perform(get(JOBS + "/summary").header("Authorization", bearer(token(ENGINEER_1))))
+        .andExpect(status().isForbidden());
+    mvc.perform(get(JOBS + "/summary").header("Authorization", bearer(token("admin@example.test"))))
+        .andExpect(status().isForbidden());
+    mvc.perform(get(JOBS + "/summary")).andExpect(status().isUnauthorized());
+  }
+
   // ---------------------------------------------------------------- audit, database guard, facade
 
   @Test
@@ -590,6 +680,13 @@ class InstallationApiTest extends AbstractPostgresIntegrationTest {
         .andReturn()
         .getResponse()
         .getContentAsString();
+  }
+
+  private UUID customerOf(UUID serviceId) {
+    return jdbc.sql("SELECT customer_id FROM subscription_service WHERE id = :id")
+        .param("id", serviceId)
+        .query(UUID.class)
+        .single();
   }
 
   private static String idOf(String body) {

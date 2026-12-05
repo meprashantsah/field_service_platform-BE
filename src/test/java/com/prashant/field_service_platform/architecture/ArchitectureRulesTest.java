@@ -76,12 +76,9 @@ class ArchitectureRulesTest {
           .and()
           .areDeclaredInClassesThat()
           .areAnnotatedWith(RestController.class)
-          .and()
-          .areDeclaredInClassesThat()
-          .doNotHaveSimpleName("AuthController")
           .should()
           .beAnnotatedWith(PreAuthorize.class)
-          .because("default deny: login and refresh are the only public endpoints")
+          .because("default deny: a public endpoint must say so with permitAll()")
           .allowEmptyShould(true);
 
   @ArchTest

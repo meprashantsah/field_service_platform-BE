@@ -1,6 +1,6 @@
 <#
-  Runs the four demo scenarios from docs/demo.md against a running backend and checks each result.
-  Needs the demo data (DEV_SEED_ENABLED=true) and two North-branch services that have no job yet,
+  Runs the demo from docs/demo.md (register a customer, then the four scenarios) against a running backend and checks each result.
+  Needs the demo data (DEV_SEED_ENABLED=true) and one North-branch service that has no job yet,
   so run it once per fresh database (docker compose down -v resets it).
 
   ./scripts/demo.ps1                              # http://localhost:8080
@@ -69,7 +69,7 @@ function NewAssignedJob($Manager, $Engineer, $Services) {
   $assigned.Json
 }
 
-Step 'Setup: sign in and prepare two jobs for engineer1 in the North branch'
+Step '0. Register a customer, sell a plan, and prepare two jobs for engineer1 in the North branch'
 $health = Call 'GET' "$BaseUrl/actuator/health"
 if ($health.Status -ne 200) { throw "Backend not reachable at $BaseUrl" }
 $manager = Login 'manager.north@example.test'
@@ -78,15 +78,56 @@ $otherBranchManager = Login 'manager.south@example.test'
 $otherBranchEngineer = Login 'engineer2@example.test'
 $engineerId = (Call 'GET' "$api/me" $engineer).Json.id
 
-$lookup = (Call 'GET' "$api/installation-lookups/pending-services?size=100" $manager).Json.items
-$free = @($lookup | Where-Object { -not $_.hasJob })
-if ($free.Count -lt 2) { throw 'Need two North services without a job: reset the database (docker compose down -v) and start again.' }
-$jobA = NewAssignedJob $manager $engineerId @($free[0])
-$jobB = NewAssignedJob $manager $engineerId @($free[1])
+$branchId = (Call 'GET' "$api/me" $manager).Json.grants[0].branchId
+$adminToken = Login 'admin@example.test'
+
+# 0. The office registers a customer and sells a plan; the new service is ready for a job.
+$phone = '+97798' + (Get-Random -Minimum 10000000 -Maximum 99999999)
+$customer = Call 'POST' "$api/customers" $manager @{
+  branchId = $branchId; fullName = 'Demo Customer'; phone = $phone
+  address = @{ label = 'Home'; line1 = '7 River Street'; city = 'Pune'; postalCode = '411001'; country = 'IN' }
+} @{ 'Idempotency-Key' = [guid]::NewGuid().ToString() }
+$plan = (Call 'GET' "$api/plans" $manager).Json | Select-Object -First 1
+$newService = Call 'POST' "$api/customers/$($customer.Json.id)/services" $manager @{
+  addressId = $customer.Json.addresses[0].id; planId = $plan.planId; planVersionNumber = $plan.planVersionNumber
+} @{ 'Idempotency-Key' = [guid]::NewGuid().ToString() }
+$duplicate = Call 'POST' "$api/customers" $manager @{
+  branchId = $branchId; fullName = 'Demo Customer Again'; phone = $phone
+  address = @{ label = 'Home'; line1 = '1 Other Road'; city = 'Pune'; postalCode = '411001'; country = 'IN' }
+} @{ 'Idempotency-Key' = [guid]::NewGuid().ToString() }
+Check 'customer registered (201) with a number and an address' (($customer.Status -eq 201) -and ($customer.Json.addresses.Count -eq 1))
+Check 'plan sold: the service is PENDING' (($newService.Status -eq 201) -and ($newService.Json.status -eq 'PENDING'))
+Check 'the same phone again in the branch is refused (409)' ($duplicate.Status -eq 409)
+Check 'the admin cannot read customers (403)' ((Call 'GET' "$api/customers" $adminToken).Status -eq 403)
+Check 'the South manager cannot see this customer (404)' ((Call 'GET' "$api/customers/$($customer.Json.id)" $otherBranchManager).Status -eq 404)
+$registered = (Call 'GET' "$api/audit-records?entityType=Customer" $adminToken).Json.content
+Check 'the admin sees the registration in the audit log' ($null -ne ($registered | Where-Object { $_.action -eq 'customer.registered' }))
+
+# 0b. Only the admin makes plans; a new plan is a draft until it is published.
+$planCode = 'DEMO-' + (Get-Random -Minimum 10000 -Maximum 99999)
+$terms = @{ price = 1199; currency = 'INR'; billingPeriod = 'MONTHLY'; contractMonths = 12; benefits = @{ speedMbps = 200 } }
+$newPlan = Call 'POST' "$api/plans" $adminToken @{ code = $planCode; name = "Demo Plan $planCode"; terms = $terms }
+Check 'the admin creates a plan: a draft, version 1 (201)' (($newPlan.Status -eq 201) -and ($newPlan.Json.versions[0].status -eq 'DRAFT'))
+Check 'a manager cannot create a plan (403)' ((Call 'POST' "$api/plans" $manager @{ code = "$planCode-X"; name = 'No'; terms = $terms }).Status -eq 403)
+Check 'the same plan code again is refused (409)' ((Call 'POST' "$api/plans" $adminToken @{ code = $planCode; name = 'Again'; terms = $terms }).Status -eq 409)
+Check 'a draft is not for sale yet' (-not (@((Call 'GET' "$api/plans" $manager).Json) | Where-Object { $_.code -eq $planCode }))
+$published = Call 'POST' "$api/plans/$($newPlan.Json.planId)/draft/publish" $adminToken
+Check 'the admin publishes it: now for sale' (($published.Status -eq 200) -and (@((Call 'GET' "$api/plans" $manager).Json) | Where-Object { $_.code -eq $planCode }))
+$nextTerms = $terms.Clone()
+$nextTerms.price = 1299
+$nextDraft = Call 'PUT' "$api/plans/$($newPlan.Json.planId)/draft" $adminToken $nextTerms
+$stillSold = @((Call 'GET' "$api/plans" $manager).Json) | Where-Object { $_.code -eq $planCode }
+Check 'a new price is a version 2 draft; v1 stays the one sold at 1199' (($nextDraft.Json.versions[0].versionNumber -eq 2) -and ([decimal] $stillSold.price.amount -eq 1199))
+
+$lookup = (Call 'GET' "$api/installation-jobs/pending-services?size=100" $manager).Json.items
+$free = @($lookup | Where-Object { -not $_.hasJob -and $_.serviceId -ne $newService.Json.id })
+if ($free.Count -lt 1) { throw 'Need a North service without a job: reset the database (docker compose down -v) and start again.' }
+$jobA = NewAssignedJob $manager $engineerId @(@{ serviceId = $newService.Json.id })
+$jobB = NewAssignedJob $manager $engineerId @($free[0])
 Check "jobs $($jobA.jobNumber) and $($jobB.jobNumber) are ASSIGNED to engineer1" (($jobA.status -eq 'ASSIGNED') -and ($jobB.status -eq 'ASSIGNED'))
 
 Step '1. Complete a job (the engineer was offline; the queued submission is sent after reconnecting)'
-$pull = (Call 'GET' "$api/engineer/installation-jobs" $engineer).Json
+$pull = (Call 'GET' "$api/installation-jobs/mine" $engineer).Json
 $mine = $pull.items | Where-Object { $_.id -eq $jobA.id }
 Check 'engineer pulls the job with its version' ($null -ne $mine)
 $slot = (Call 'POST' "$api/installation-jobs/$($jobA.id)/evidence" $engineer @{ clientFileId = [guid]::NewGuid().ToString(); kind = 'PHOTO'; contentType = 'image/jpeg'; sizeBytes = 1024 }).Json
@@ -114,7 +155,7 @@ $changed = Call 'POST' "$api/installation-jobs/$($jobA.id)/completions" $enginee
 Check 'same syncId with different content is refused (409 SYNC_ID_REUSED)' (($changed.Status -eq 409) -and ($changed.Json.code -eq 'SYNC_ID_REUSED'))
 
 Step '3. The office cancels a job while the engineer is offline'
-$seen = ((Call 'GET' "$api/engineer/installation-jobs" $engineer).Json.items | Where-Object { $_.id -eq $jobB.id }).version
+$seen = ((Call 'GET' "$api/installation-jobs/mine" $engineer).Json.items | Where-Object { $_.id -eq $jobB.id }).version
 $current = (Call 'GET' "$api/installation-jobs/$($jobB.id)" $manager).Json
 $cancel = Call 'POST' "$api/installation-jobs/$($jobB.id)/cancel" $manager @{ reason = 'Customer postponed the installation' } @{ 'If-Match' = "`"$($current.version)`"" }
 Check 'office cancelled the job' ($cancel.Status -eq 200)

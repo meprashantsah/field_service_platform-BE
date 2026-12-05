@@ -1,6 +1,6 @@
 package com.prashant.field_service_platform.installation.dto;
 
-import com.prashant.field_service_platform.installation.domain.EvidenceKind;
+import com.prashant.field_service_platform.installation.enums.EvidenceKind;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;

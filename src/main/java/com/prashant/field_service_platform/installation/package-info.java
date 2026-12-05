@@ -2,7 +2,14 @@
 @NullMarked
 @ApplicationModule(
     displayName = "Installation",
-    allowedDependencies = {"shared", "branch", "identity", "audit", "customer", "subscription"})
+    allowedDependencies = {
+      "shared",
+      "branch::facade",
+      "identity::facade",
+      "audit",
+      "customer::facade",
+      "subscription::facade"
+    })
 package com.prashant.field_service_platform.installation;
 
 import org.jspecify.annotations.NullMarked;

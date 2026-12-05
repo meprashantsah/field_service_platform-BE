@@ -1,15 +1,28 @@
 package com.prashant.field_service_platform.installation.service;
 
-import com.prashant.field_service_platform.customer.AddressView;
-import com.prashant.field_service_platform.customer.CustomerFacade;
-import com.prashant.field_service_platform.identity.IdentityFacade;
+import com.prashant.field_service_platform.customer.facade.AddressView;
+import com.prashant.field_service_platform.customer.facade.CustomerFacade;
+import com.prashant.field_service_platform.customer.facade.CustomerView;
+import com.prashant.field_service_platform.identity.facade.IdentityFacade;
+import com.prashant.field_service_platform.installation.domain.CompletionSubmission;
 import com.prashant.field_service_platform.installation.domain.InstallationJob;
 import com.prashant.field_service_platform.installation.domain.JobAssignment;
-import com.prashant.field_service_platform.installation.domain.JobStatus;
+import com.prashant.field_service_platform.installation.dto.AssignJobRequest;
+import com.prashant.field_service_platform.installation.dto.CancelJobRequest;
 import com.prashant.field_service_platform.installation.dto.CreateJobRequest;
+import com.prashant.field_service_platform.installation.dto.JobQuery;
 import com.prashant.field_service_platform.installation.dto.JobResponse;
+import com.prashant.field_service_platform.installation.dto.JobSummaryResponse;
+import com.prashant.field_service_platform.installation.dto.MyJobsResponse;
+import com.prashant.field_service_platform.installation.dto.PendingServiceResponse;
+import com.prashant.field_service_platform.installation.dto.RescheduleJobRequest;
+import com.prashant.field_service_platform.installation.enums.JobStatus;
+import com.prashant.field_service_platform.installation.enums.SubmissionStatus;
 import com.prashant.field_service_platform.installation.events.InstallationAssigned;
 import com.prashant.field_service_platform.installation.events.InstallationCancelled;
+import com.prashant.field_service_platform.installation.facade.InstallationFacade;
+import com.prashant.field_service_platform.installation.facade.JobStatusView;
+import com.prashant.field_service_platform.installation.repository.CompletionSubmissionRepository;
 import com.prashant.field_service_platform.installation.repository.InstallationJobRepository;
 import com.prashant.field_service_platform.installation.repository.JobAssignmentRepository;
 import com.prashant.field_service_platform.shared.audit.AuditEntry;
@@ -19,14 +32,24 @@ import com.prashant.field_service_platform.shared.error.ConflictException;
 import com.prashant.field_service_platform.shared.error.NotFoundException;
 import com.prashant.field_service_platform.shared.paging.PageQuery;
 import com.prashant.field_service_platform.shared.paging.PageResponse;
+import com.prashant.field_service_platform.shared.security.BranchScopeSpecification;
 import com.prashant.field_service_platform.shared.security.CurrentUser;
-import com.prashant.field_service_platform.subscription.ServiceView;
-import com.prashant.field_service_platform.subscription.SubscriptionFacade;
+import com.prashant.field_service_platform.subscription.facade.ServiceView;
+import com.prashant.field_service_platform.subscription.facade.SubscriptionFacade;
+import java.math.RoundingMode;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
+import java.util.EnumSet;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
+import java.util.function.Function;
+import java.util.function.ToLongFunction;
+import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
 import org.jspecify.annotations.Nullable;
 import org.springframework.context.ApplicationEventPublisher;
@@ -39,15 +62,20 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
- * The office's use-cases on installation jobs. Every change is checked against the caller's
- * permission in the job's branch, bumps the version, and is audited in the same transaction.
+ * Installation jobs: the office's use-cases, the field engineer's own jobs, and the facade other
+ * modules use. Every change is checked against the caller's permission in the job's branch, bumps
+ * the version, and is audited in the same transaction.
  */
 @Service
 @RequiredArgsConstructor
 @Transactional
-public class InstallationJobService {
+public class InstallationJobService implements InstallationFacade {
 
-  static final String ENGINEER_PERMISSION = "installation:complete";
+  private static final String ENGINEER_PERMISSION = "installation:complete";
+
+  // A change can commit just after a pull starts. Backing serverTime up a little means the next
+  // pull sees it too; getting a job twice is harmless because the app stores jobs by id.
+  private static final Duration OVERLAP = Duration.ofSeconds(5);
 
   private final InstallationJobRepository jobs;
   private final JobAssignmentRepository assignments;
@@ -57,14 +85,12 @@ public class InstallationJobService {
   private final AuditPort audit;
   private final ApplicationEventPublisher events;
   private final JobMapper mapper;
+  private final JobDetails details;
+  private final CompletionSubmissionRepository submissions;
   private final Clock clock;
 
-  /** Filters for the office list; all are optional and only narrow the caller's branches. */
-  public record Filter(
-      @Nullable JobStatus status,
-      @Nullable UUID engineerId,
-      @Nullable Instant scheduledFrom,
-      @Nullable Instant scheduledBefore) {}
+  private static final Set<String> JOB_SORTS =
+      Set.of("createdAt", "scheduledStart", "status", "jobNumber");
 
   public JobResponse create(CreateJobRequest request) {
     CurrentUser user = CurrentUser.current();
@@ -100,40 +126,216 @@ public class InstallationJobService {
       throw e;
     }
     record("installation.job.created", job, Map.of("status", job.getStatus().name()));
-    return mapper.toResponse(job);
+    return respond(job);
   }
 
   @Transactional(readOnly = true)
-  public PageResponse<JobResponse> list(Filter filter, PageQuery page) {
+  public PageResponse<JobResponse> list(JobQuery query) {
+    PageQuery page =
+        PageQuery.parse(
+            query.page(),
+            query.size(),
+            query.sort(),
+            Boolean.TRUE.equals(query.desc()),
+            JOB_SORTS,
+            Sort.by(Sort.Direction.DESC, "createdAt"));
     CurrentUser user = CurrentUser.current();
     Specification<InstallationJob> spec =
         JobSpecs.inBranchesWith(user, JobSpecs.READ)
-            .and(JobSpecs.hasStatus(filter.status()))
-            .and(JobSpecs.assignedTo(filter.engineerId()))
-            .and(JobSpecs.scheduledFrom(filter.scheduledFrom()))
-            .and(JobSpecs.scheduledBefore(filter.scheduledBefore()));
+            .and(JobSpecs.hasStatus(query.status()))
+            .and(JobSpecs.assignedTo(query.engineerId()))
+            .and(JobSpecs.forCustomer(query.customerId()))
+            .and(JobSpecs.scheduledFrom(query.scheduledFrom()))
+            .and(JobSpecs.scheduledBefore(query.scheduledTo()));
     // The id breaks ties so pages never repeat or skip a row.
     PageRequest pageable = PageRequest.of(page.page(), page.size(), page.sort().and(Sort.by("id")));
     Page<InstallationJob> result = jobs.findAll(spec, pageable);
-    return PageResponse.from(result, mapper::toResponse);
+    JobDetails.Lookup lookup = details.of(result.getContent(), List.of());
+    return PageResponse.from(result, job -> mapper.toResponse(job, lookup));
   }
 
   @Transactional(readOnly = true)
   public JobResponse get(UUID jobId) {
     CurrentUser user = CurrentUser.current();
     return jobs.findOne(JobSpecs.byId(jobId).and(JobSpecs.visibleTo(user)))
-        .map(mapper::toResponse)
+        .map(this::respond)
         .orElseThrow(JobSpecs::notFound);
   }
 
-  public JobResponse assign(UUID jobId, long expectedVersion, UUID engineerId) {
+  /** Counters for the office home, in the caller's branches. */
+  @Transactional(readOnly = true)
+  public JobSummaryResponse summary() {
+    CurrentUser user = CurrentUser.current();
+    Specification<InstallationJob> mine = JobSpecs.inBranchesWith(user, JobSpecs.READ);
+    ToLongFunction<JobStatus> count = status -> jobs.count(mine.and(JobSpecs.hasStatus(status)));
+    // A pending service has at most one job that is not cancelled (the one-open-job rule), so the
+    // services still waiting are the pending ones minus those jobs.
+    long pending =
+        subscriptions.findServices("PENDING", new PageQuery(0, 1, Sort.unsorted())).totalItems();
+    long withJob = jobs.count(mine.and(JobSpecs.notCancelled()));
+    long toReview =
+        submissions.count(
+            BranchScopeSpecification.<CompletionSubmission>inBranches(
+                    user.branchesWith(JobSpecs.REVIEW))
+                .and((root, query, builder) ->
+                    builder.equal(root.get("status"), SubmissionStatus.NEEDS_REVIEW)));
+    return new JobSummaryResponse(
+        Math.max(0, pending - withJob),
+        count.applyAsLong(JobStatus.SCHEDULED),
+        count.applyAsLong(JobStatus.ASSIGNED),
+        count.applyAsLong(JobStatus.IN_PROGRESS),
+        count.applyAsLong(JobStatus.COMPLETED),
+        count.applyAsLong(JobStatus.CANCELLED),
+        toReview);
+  }
+
+  /** Services still waiting for installation, with what the office needs to schedule them. */
+  @Transactional(readOnly = true)
+  public PageResponse<PendingServiceResponse> pendingServices(
+      @Nullable Integer pageNumber, @Nullable Integer size) {
+    PageQuery page = PageQuery.parse(pageNumber, size, Sort.by("serviceNumber"));
+    PageResponse<ServiceView> services = subscriptions.findServices("PENDING", page);
+    List<ServiceView> items = services.items();
+    Map<UUID, CustomerView> owners =
+        customers
+            .getCustomers(items.stream().map(ServiceView::customerId).distinct().toList())
+            .stream()
+            .collect(Collectors.toMap(CustomerView::id, Function.identity()));
+    Map<UUID, AddressView> addresses =
+        customers
+            .getAddresses(items.stream().map(ServiceView::addressId).distinct().toList())
+            .stream()
+            .collect(Collectors.toMap(AddressView::id, Function.identity()));
+    Set<UUID> withJob =
+        items.isEmpty()
+            ? Set.of()
+            : jobs.findServiceIdsWithJob(items.stream().map(ServiceView::id).toList());
+
+    List<PendingServiceResponse> rows =
+        items.stream()
+            .map(s ->
+                pendingRow(s, owners.get(s.customerId()), addresses.get(s.addressId()), withJob))
+            .toList();
+    return new PageResponse<>(
+        rows, services.page(), services.size(), services.totalItems(), services.totalPages());
+  }
+
+  private static PendingServiceResponse pendingRow(
+      ServiceView s, @Nullable CustomerView owner, @Nullable AddressView a, Set<UUID> withJob) {
+    return new PendingServiceResponse(
+        s.id(),
+        s.serviceNumber(),
+        s.branchId(),
+        s.customerId(),
+        owner == null ? "—" : owner.fullName(),
+        owner == null ? null : owner.phone(),
+        s.planName(),
+        s.priceAmount().setScale(2, RoundingMode.HALF_UP).toPlainString(),
+        s.currency(),
+        s.billingPeriod(),
+        s.paymentRequired(),
+        a == null
+            ? null
+            : new PendingServiceResponse.Address(
+                a.label(),
+                a.line1(),
+                a.line2(),
+                a.city(),
+                a.state(),
+                a.postalCode(),
+                a.accessNotes()),
+        withJob.contains(s.id()));
+  }
+
+  // ---------------------------------------------------------------- the field engineer's jobs
+
+  /**
+   * The engineer's finished jobs, newest first: completed ones in full, cancelled ones as bare
+   * entries (no address), like in the pull. Read online; the device does not store them.
+   */
+  @Transactional(readOnly = true)
+  public PageResponse<JobResponse> history(@Nullable Integer pageNumber, @Nullable Integer size) {
+    CurrentUser user = CurrentUser.current();
+    PageQuery paging =
+        PageQuery.parse(
+            pageNumber, size, Sort.by(Sort.Direction.DESC, "updatedAt").and(Sort.by("id")));
+    Page<InstallationJob> result =
+        jobs.findActiveFor(
+            user.userId(),
+            user.branchesWith(JobSpecs.READ_ASSIGNED),
+            EnumSet.of(JobStatus.COMPLETED, JobStatus.CANCELLED),
+            PageRequest.of(paging.page(), paging.size(), paging.sort()));
+    return PageResponse.from(result, job -> mapper.toMyJob(job, user.userId()));
+  }
+
+  /**
+   * With no {@code updatedSince} (first pull) returns the jobs still to do. With it, returns what
+   * changed since then, cancelled or reassigned jobs included as tombstones.
+   */
+  @Transactional(readOnly = true)
+  public MyJobsResponse myJobs(
+      @Nullable Instant updatedSince, @Nullable Integer pageNumber, @Nullable Integer size) {
+    PageQuery paging = PageQuery.parse(pageNumber, size, Sort.by("updatedAt", "id"));
+    CurrentUser user = CurrentUser.current();
+    Set<UUID> branches = user.branchesWith(JobSpecs.READ_ASSIGNED);
+    Instant serverTime = clock.instant().minus(OVERLAP);
+
+    PageRequest pageable = PageRequest.of(paging.page(), paging.size(), paging.sort());
+    Page<InstallationJob> result =
+        updatedSince == null
+            ? jobs.findActiveFor(
+                user.userId(),
+                branches,
+                EnumSet.of(JobStatus.ASSIGNED, JobStatus.IN_PROGRESS),
+                pageable)
+            : jobs.findChangedFor(
+                user.userId(),
+                branches,
+                updatedSince,
+                assignments.findJobIdsUnassignedSince(user.userId(), updatedSince),
+                pageable);
+
+    List<JobResponse> items =
+        result.getContent().stream().map(job -> mapper.toMyJob(job, user.userId())).toList();
+    return new MyJobsResponse(
+        serverTime,
+        items,
+        result.getNumber(),
+        result.getSize(),
+        result.getTotalElements(),
+        result.getTotalPages());
+  }
+
+  // ---------------------------------------------------------------- facade for other modules
+
+  @Override
+  @Transactional(readOnly = true)
+  public Optional<JobStatusView> findJobForService(UUID serviceId) {
+    CurrentUser user = CurrentUser.current();
+    return jobs
+        .findAll(
+            JobSpecs.forService(serviceId)
+                .and(JobSpecs.notCancelled())
+                .and(JobSpecs.inBranchesWith(user, JobSpecs.READ)),
+            PageRequest.of(0, 1, Sort.by(Sort.Direction.DESC, "createdAt")))
+        .stream()
+        .findFirst()
+        .map(job -> new JobStatusView(job.getId(), job.getJobNumber(), job.getStatus().name()));
+  }
+
+  private JobResponse respond(InstallationJob job) {
+    return mapper.toResponse(job, details.of(List.of(job), List.of()));
+  }
+
+  public JobResponse assign(UUID jobId, long expectedVersion, AssignJobRequest request) {
+    UUID engineerId = request.engineerId();
     InstallationJob job = loadForChange(jobId, expectedVersion);
     if (!identity.holdsPermission(engineerId, job.getBranchId(), ENGINEER_PERMISSION)) {
       throw new BusinessRuleViolation(
           "ENGINEER_NOT_IN_BRANCH", "That user is not a field engineer in this job's branch.");
     }
     if (job.getStatus() == JobStatus.ASSIGNED && engineerId.equals(job.getAssignedEngineerId())) {
-      return mapper.toResponse(job); // already theirs: nothing to change
+      return respond(job); // already theirs: nothing to change
     }
 
     Instant now = clock.instant();
@@ -158,10 +360,12 @@ public class InstallationJobService {
     events.publishEvent(
         new InstallationAssigned(
             UUID.randomUUID(), job.getId(), job.getBranchId(), engineerId, previous, now));
-    return mapper.toResponse(job);
+    return respond(job);
   }
 
-  public JobResponse reschedule(UUID jobId, long expectedVersion, Instant start, Instant end) {
+  public JobResponse reschedule(UUID jobId, long expectedVersion, RescheduleJobRequest request) {
+    Instant start = request.scheduledStart();
+    Instant end = request.scheduledEnd();
     InstallationJob job = loadForChange(jobId, expectedVersion);
     job.reschedule(start, end, clock.instant());
     jobs.saveAndFlush(job);
@@ -169,10 +373,11 @@ public class InstallationJobService {
         "installation.job.rescheduled",
         job,
         Map.of("scheduledStart", start.toString(), "scheduledEnd", end.toString()));
-    return mapper.toResponse(job);
+    return respond(job);
   }
 
-  public JobResponse cancel(UUID jobId, long expectedVersion, String reason) {
+  public JobResponse cancel(UUID jobId, long expectedVersion, CancelJobRequest request) {
+    String reason = request.reason();
     InstallationJob job = loadForChange(jobId, expectedVersion);
     Instant now = clock.instant();
     String before = job.getStatus().name();
@@ -187,7 +392,7 @@ public class InstallationJobService {
     events.publishEvent(
         new InstallationCancelled(
             UUID.randomUUID(), job.getId(), job.getServiceId(), job.getBranchId(), now));
-    return mapper.toResponse(job);
+    return respond(job);
   }
 
   /** The job if the caller may manage its branch, and only if they saw its latest version. */
@@ -213,13 +418,15 @@ public class InstallationJobService {
   }
 
   private void record(String action, InstallationJob job, Map<String, Object> summary) {
+    Map<String, Object> named = new LinkedHashMap<>(summary);
+    named.put("jobNumber", job.getJobNumber()); // so the audit log can say which job
     audit.record(
         AuditEntry.builder()
             .action(action)
             .entityType("InstallationJob")
             .entityId(job.getId())
             .branchId(job.getBranchId())
-            .summary(summary)
+            .summary(named)
             .build());
   }
 

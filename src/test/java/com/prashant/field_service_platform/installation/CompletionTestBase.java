@@ -25,8 +25,9 @@ abstract class CompletionTestBase extends AbstractPostgresIntegrationTest {
   static final String JOBS = "/api/v1/installation-jobs";
   static final String MANAGER_NORTH = "manager.north@example.test";
   static final String MANAGER_SOUTH = "manager.south@example.test";
-  static final String ENGINEER_1 = "engineer1@example.test"; // north and south
-  static final String ENGINEER_2 = "engineer2@example.test"; // south only
+  static final String ENGINEER_1 = "engineer1@example.test"; // north
+  static final String ENGINEER_2 = "engineer2@example.test"; // south
+  static final String ENGINEER_3 = "engineer3@example.test"; // south
 
   static final String MATERIAL =
       "{\"itemCode\":\"CABLE-FTTH\",\"description\":\"Drop cable\",\"quantity\":35.5,\"unit\":\"m\"}";

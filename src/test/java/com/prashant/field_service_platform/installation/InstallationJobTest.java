@@ -4,10 +4,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.prashant.field_service_platform.installation.domain.CompletionSubmission;
-import com.prashant.field_service_platform.installation.domain.ConflictReason;
 import com.prashant.field_service_platform.installation.domain.InstallationJob;
-import com.prashant.field_service_platform.installation.domain.JobStatus;
-import com.prashant.field_service_platform.installation.domain.SubmissionStatus;
+import com.prashant.field_service_platform.installation.enums.ConflictReason;
+import com.prashant.field_service_platform.installation.enums.JobStatus;
+import com.prashant.field_service_platform.installation.enums.SubmissionStatus;
 import com.prashant.field_service_platform.shared.error.BusinessRuleViolation;
 import com.prashant.field_service_platform.shared.error.ConflictException;
 import java.time.Instant;

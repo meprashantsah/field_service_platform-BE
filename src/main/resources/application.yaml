@@ -34,3 +34,12 @@ logging:
   pattern:
     # shows the traceId set by TraceIdFilter
     correlation: "[%X{traceId:-}] "
+
+springdoc:
+  # same order on every run, so the exported openapi.yaml only changes when the API does
+  writer-with-order-by-keys: true
+  default-produces-media-type: application/json
+  api-docs:
+    path: /v3/api-docs
+  swagger-ui:
+    path: /swagger-ui.html

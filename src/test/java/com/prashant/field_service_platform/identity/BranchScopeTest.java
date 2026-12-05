@@ -3,11 +3,11 @@ package com.prashant.field_service_platform.identity;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-import com.prashant.field_service_platform.customer.CustomerFacade;
+import com.prashant.field_service_platform.customer.facade.CustomerFacade;
 import com.prashant.field_service_platform.shared.error.NotFoundException;
 import com.prashant.field_service_platform.shared.security.CurrentUser;
 import com.prashant.field_service_platform.shared.security.CurrentUser.BranchAccess;
-import com.prashant.field_service_platform.subscription.SubscriptionFacade;
+import com.prashant.field_service_platform.subscription.facade.SubscriptionFacade;
 import com.prashant.field_service_platform.support.AbstractPostgresIntegrationTest;
 import java.util.List;
 import java.util.Map;

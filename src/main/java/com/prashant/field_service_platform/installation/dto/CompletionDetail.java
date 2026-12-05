@@ -11,6 +11,8 @@ public record CompletionDetail(
     UUID id,
     UUID jobId,
     UUID engineerId,
+    @Nullable String engineerName,
+    @Nullable JobContext job,
     UUID syncId,
     long baseVersion,
     String status,
@@ -25,6 +27,17 @@ public record CompletionDetail(
     List<DeviceView> devices,
     List<MaterialView> materials,
     List<EvidenceView> evidence) {
+
+  /** The job the report is about, and what the office has done to it since. */
+  public record JobContext(
+      String jobNumber,
+      String status,
+      @Nullable String customerName,
+      @Nullable String customerPhone,
+      @Nullable String planName,
+      java.util.Map<String, Object> address,
+      @Nullable String cancelReason,
+      @Nullable Instant cancelledAt) {}
 
   public record DeviceView(
       String deviceType,

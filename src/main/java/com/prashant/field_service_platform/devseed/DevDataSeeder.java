@@ -54,6 +54,7 @@ class DevDataSeeder implements ApplicationRunner {
     UUID officeNorth = user("office.north@example.test", "Om Office", hash);
     UUID engineer1 = user("engineer1@example.test", "Esha Engineer", hash);
     UUID engineer2 = user("engineer2@example.test", "Eli Engineer", hash);
+    UUID engineer3 = user("engineer3@example.test", "Rhea Engineer", hash);
 
     grant(admin, north, "ADMIN");
     grant(admin, south, "ADMIN");
@@ -61,8 +62,8 @@ class DevDataSeeder implements ApplicationRunner {
     grant(managerSouth, south, "BRANCH_MANAGER");
     grant(officeNorth, north, "OFFICE_STAFF");
     grant(engineer1, north, "FIELD_ENGINEER");
-    grant(engineer1, south, "FIELD_ENGINEER");
     grant(engineer2, south, "FIELD_ENGINEER");
+    grant(engineer3, south, "FIELD_ENGINEER");
 
     UUID plan = UUID.randomUUID();
     UUID planVersion = UUID.randomUUID();

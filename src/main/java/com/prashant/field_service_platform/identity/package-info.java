@@ -2,7 +2,7 @@
 @NullMarked
 @ApplicationModule(
     displayName = "Identity",
-    allowedDependencies = {"shared", "branch"})
+    allowedDependencies = {"shared", "branch::facade"})
 package com.prashant.field_service_platform.identity;
 
 import org.jspecify.annotations.NullMarked;

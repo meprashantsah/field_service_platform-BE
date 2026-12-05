@@ -2,6 +2,7 @@ package com.prashant.field_service_platform.installation;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
@@ -20,7 +21,7 @@ import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilde
 /** Completing a job: the normal path, validation, retries, conflicts and concurrency. */
 class CompletionApiTest extends CompletionTestBase {
 
-  private static final String SYNC = "/api/v1/sync/installation-completions";
+  private static final String SYNC = "/api/v1/installation-completions/batch";
 
   // ---------------------------------------------------------------- normal path
 
@@ -53,6 +54,37 @@ class CompletionApiTest extends CompletionTestBase {
                 .query(Integer.class)
                 .single())
         .isEqualTo(1);
+  }
+
+  @Test
+  void history_listsMyCompletedAndCancelledJobsNewestFirstAndNothingActive() throws Exception {
+    Job cancelled = assignedJob("BR-NORTH", MANAGER_NORTH, ENGINEER_1);
+    officeChange(MANAGER_NORTH, cancelled, "cancel", "{\"reason\":\"Customer moved\"}");
+    Job done = assignedJob("BR-NORTH", MANAGER_NORTH, ENGINEER_1);
+    submit(done.id(), token(ENGINEER_1), completion(UUID.randomUUID(), done.version()))
+        .andExpect(status().isCreated());
+
+    String url = "/api/v1/installation-jobs/mine/history";
+    mvc.perform(get(url).header("Authorization", bearer(token(ENGINEER_1))))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.totalItems").value(2))
+        .andExpect(jsonPath("$.items[0].id").value(done.id()))
+        .andExpect(jsonPath("$.items[0].status").value("COMPLETED"))
+        .andExpect(jsonPath("$.items[0].addressSnapshot.city").isNotEmpty())
+        .andExpect(jsonPath("$.items[0].completedAt").isNotEmpty())
+        .andExpect(jsonPath("$.items[0].customer").doesNotExist())
+        .andExpect(jsonPath("$.items[1].id").value(cancelled.id()))
+        .andExpect(jsonPath("$.items[1].status").value("CANCELLED"))
+        .andExpect(jsonPath("$.items[1].removed").value(true))
+        .andExpect(jsonPath("$.items[1].addressSnapshot").doesNotExist());
+    // Other engineers see none of it; the office and anonymous callers are refused.
+    mvc.perform(get(url).header("Authorization", bearer(token(ENGINEER_2))))
+        .andExpect(jsonPath("$.totalItems").value(0));
+    mvc.perform(get(url).header("Authorization", bearer(token(MANAGER_NORTH))))
+        .andExpect(status().isForbidden());
+    mvc.perform(get(url + "?size=101").header("Authorization", bearer(token(ENGINEER_1))))
+        .andExpect(status().isBadRequest());
+    mvc.perform(get(url)).andExpect(status().isUnauthorized());
   }
 
   @Test
@@ -264,10 +296,10 @@ class CompletionApiTest extends CompletionTestBase {
 
   @Test
   void reassignedWhileOffline_isParkedAsReassigned() throws Exception {
-    Job job = assignedJob("BR-SOUTH", MANAGER_SOUTH, ENGINEER_1);
-    officeChange(MANAGER_SOUTH, job, "assign", "{\"engineerId\":\"" + userId(ENGINEER_2) + "\"}");
+    Job job = assignedJob("BR-SOUTH", MANAGER_SOUTH, ENGINEER_2);
+    officeChange(MANAGER_SOUTH, job, "assign", "{\"engineerId\":\"" + userId(ENGINEER_3) + "\"}");
 
-    submit(job.id(), token(ENGINEER_1), completion(UUID.randomUUID(), job.version()))
+    submit(job.id(), token(ENGINEER_2), completion(UUID.randomUUID(), job.version()))
         .andExpect(status().isConflict())
         .andExpect(jsonPath("$.submission.conflictReason").value("JOB_REASSIGNED"));
 
@@ -321,11 +353,11 @@ class CompletionApiTest extends CompletionTestBase {
 
   @Test
   void anotherEngineerOrBranchSeesNothing_andOfficeStaffCannotComplete() throws Exception {
-    Job southJob = assignedJob("BR-SOUTH", MANAGER_SOUTH, ENGINEER_1);
+    Job southJob = assignedJob("BR-SOUTH", MANAGER_SOUTH, ENGINEER_2);
     Job northJob = assignedJob("BR-NORTH", MANAGER_NORTH, ENGINEER_1);
 
-    // engineer2 is in the south branch but the job is not theirs
-    submit(southJob.id(), token(ENGINEER_2), completion(UUID.randomUUID(), southJob.version()))
+    // engineer3 is in the south branch but the job is not theirs
+    submit(southJob.id(), token(ENGINEER_3), completion(UUID.randomUUID(), southJob.version()))
         .andExpect(status().isNotFound())
         .andExpect(jsonPath("$.code").value("JOB_NOT_FOUND"));
     // engineer2 has no access to the north branch at all
@@ -376,7 +408,6 @@ class CompletionApiTest extends CompletionTestBase {
   @Test
   void batch_returnsOneResultPerItemAndRetriesAreSafe() throws Exception {
     Job north = assignedJob("BR-NORTH", MANAGER_NORTH, ENGINEER_1);
-    Job south = assignedJob("BR-SOUTH", MANAGER_SOUTH, ENGINEER_1);
     String body =
         """
         {"items":[
@@ -386,7 +417,7 @@ class CompletionApiTest extends CompletionTestBase {
         """
             .formatted(
                 north.id(), completion(UUID.randomUUID(), north.version()),
-                south.id(), completion(UUID.randomUUID(), south.version() - 1),
+                north.id(), completion(UUID.randomUUID(), north.version() + 1),
                 UUID.randomUUID(), completion(UUID.randomUUID(), 0));
 
     mvc.perform(batch(body))
@@ -395,7 +426,7 @@ class CompletionApiTest extends CompletionTestBase {
         .andExpect(jsonPath("$.results[0].result.status").value("APPLIED"))
         .andExpect(jsonPath("$.results[1].status").value(409))
         .andExpect(jsonPath("$.results[1].code").value("COMPLETION_NEEDS_REVIEW"))
-        .andExpect(jsonPath("$.results[1].result.conflictReason").value("JOB_CHANGED"))
+        .andExpect(jsonPath("$.results[1].result.conflictReason").value("JOB_ALREADY_COMPLETED"))
         .andExpect(jsonPath("$.results[2].status").value(404))
         .andExpect(jsonPath("$.results[2].code").value("JOB_NOT_FOUND"));
 
@@ -406,7 +437,6 @@ class CompletionApiTest extends CompletionTestBase {
 
     assertThat(count("installation_completion_submission")).isEqualTo(2);
     assertThat(jobStatus(north.id())).isEqualTo("COMPLETED");
-    assertThat(jobStatus(south.id())).isEqualTo("ASSIGNED");
   }
 
   @Test

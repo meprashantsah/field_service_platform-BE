@@ -151,6 +151,28 @@ class ResolveApiTest extends CompletionTestBase {
   }
 
   @Test
+  void queue_tellsTheOfficeWhoReportedAndWhatTheJobLooksLikeNow() throws Exception {
+    Parked parked = parkedByReschedule();
+    officeChange(
+        MANAGER_NORTH,
+        new Job(parked.job().id(), jobVersion(parked.job().id())),
+        "cancel",
+        "{\"reason\":\"Customer moved away\"}");
+
+    mvc.perform(get(COMPLETIONS).header("Authorization", bearer(token(MANAGER_NORTH))))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.items[0].engineerName").isNotEmpty())
+        .andExpect(
+            jsonPath("$.items[0].job.jobNumber").value(org.hamcrest.Matchers.startsWith("JOB-")))
+        .andExpect(jsonPath("$.items[0].job.status").value("CANCELLED"))
+        .andExpect(jsonPath("$.items[0].job.customerName").isNotEmpty())
+        .andExpect(jsonPath("$.items[0].job.planName").isNotEmpty())
+        .andExpect(jsonPath("$.items[0].job.address.city").isNotEmpty())
+        .andExpect(jsonPath("$.items[0].job.cancelReason").value("Customer moved away"))
+        .andExpect(jsonPath("$.items[0].job.cancelledAt").isNotEmpty());
+  }
+
+  @Test
   void jobCompletions_areListedForTheOfficeOfThatBranchOnly() throws Exception {
     Parked parked = parkedByReschedule();
     String url = JOBS + "/" + parked.job().id() + "/completions";

@@ -1,10 +1,13 @@
 package com.prashant.field_service_platform.installation.controller;
 
-import com.prashant.field_service_platform.installation.domain.JobStatus;
 import com.prashant.field_service_platform.installation.dto.AssignJobRequest;
 import com.prashant.field_service_platform.installation.dto.CancelJobRequest;
 import com.prashant.field_service_platform.installation.dto.CreateJobRequest;
+import com.prashant.field_service_platform.installation.dto.JobQuery;
 import com.prashant.field_service_platform.installation.dto.JobResponse;
+import com.prashant.field_service_platform.installation.dto.JobSummaryResponse;
+import com.prashant.field_service_platform.installation.dto.MyJobsResponse;
+import com.prashant.field_service_platform.installation.dto.PendingServiceResponse;
 import com.prashant.field_service_platform.installation.dto.RescheduleJobRequest;
 import com.prashant.field_service_platform.installation.service.InstallationJobService;
 import com.prashant.field_service_platform.shared.paging.PageResponse;
@@ -27,74 +30,105 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
-/** Office endpoints. Changes need the job's current version in If-Match. */
+/**
+ * Installation jobs: the office's endpoints (changes need the job's current version in If-Match)
+ * and the field app's own jobs under {@code /mine}.
+ */
 @RestController
 @RequestMapping("/api/v1/installation-jobs")
 @RequiredArgsConstructor
-class InstallationJobController {
+class InstallationJobController implements InstallationJobApi {
 
   private final InstallationJobService service;
 
+  @Override
   @PostMapping
   @PreAuthorize("hasAuthority('installation:manage')")
-  ResponseEntity<JobResponse> create(@Valid @RequestBody CreateJobRequest request) {
+  public ResponseEntity<JobResponse> create(@Valid @RequestBody CreateJobRequest request) {
     JobResponse job = service.create(request);
     return ResponseEntity.created(URI.create("/api/v1/installation-jobs/" + job.id()))
         .eTag(Etag.of(job.version()))
         .body(job);
   }
 
+  @Override
   @GetMapping
   @PreAuthorize("hasAuthority('installation:read')")
-  PageResponse<JobResponse> list(
-      @RequestParam(required = false) @Nullable JobStatus status,
-      @RequestParam(required = false) @Nullable UUID engineerId,
-      @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME)
-          @Nullable Instant scheduledFrom,
-      @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME)
-          @Nullable Instant scheduledTo,
-      @RequestParam(required = false) @Nullable Integer page,
-      @RequestParam(required = false) @Nullable Integer size,
-      @RequestParam(required = false) @Nullable String sort,
-      @RequestParam(defaultValue = "false") boolean desc) {
-    return service.list(
-        new InstallationJobService.Filter(status, engineerId, scheduledFrom, scheduledTo),
-        PageParams.forJobs(page, size, sort, desc));
+  public PageResponse<JobResponse> list(JobQuery query) {
+    return service.list(query);
   }
 
+  @Override
+  @GetMapping("/summary")
+  @PreAuthorize("hasAuthority('installation:read')")
+  public JobSummaryResponse summary() {
+    return service.summary();
+  }
+
+  @Override
+  @GetMapping("/pending-services")
+  @PreAuthorize("hasAuthority('installation:manage')")
+  public PageResponse<PendingServiceResponse> pendingServices(
+      @RequestParam(required = false) @Nullable Integer page,
+      @RequestParam(required = false) @Nullable Integer size) {
+    return service.pendingServices(page, size);
+  }
+
+  @Override
+  @GetMapping("/mine")
+  @PreAuthorize("hasAuthority('installation:read-assigned')")
+  public MyJobsResponse myJobs(
+      @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME)
+          @Nullable Instant updatedSince,
+      @RequestParam(required = false) @Nullable Integer page,
+      @RequestParam(required = false) @Nullable Integer size) {
+    return service.myJobs(updatedSince, page, size);
+  }
+
+  @Override
+  @GetMapping("/mine/history")
+  @PreAuthorize("hasAuthority('installation:read-assigned')")
+  public PageResponse<JobResponse> history(
+      @RequestParam(required = false) @Nullable Integer page,
+      @RequestParam(required = false) @Nullable Integer size) {
+    return service.history(page, size);
+  }
+
+  @Override
   @GetMapping("/{jobId}")
   @PreAuthorize("hasAnyAuthority('installation:read', 'installation:read-assigned')")
-  ResponseEntity<JobResponse> get(@PathVariable UUID jobId) {
+  public ResponseEntity<JobResponse> get(@PathVariable UUID jobId) {
     return withEtag(service.get(jobId));
   }
 
+  @Override
   @PostMapping("/{jobId}/assign")
   @PreAuthorize("hasAuthority('installation:manage')")
-  ResponseEntity<JobResponse> assign(
+  public ResponseEntity<JobResponse> assign(
       @PathVariable UUID jobId,
       @RequestHeader("If-Match") String ifMatch,
       @Valid @RequestBody AssignJobRequest request) {
-    return withEtag(service.assign(jobId, Etag.parseIfMatch(ifMatch), request.engineerId()));
+    return withEtag(service.assign(jobId, Etag.parseIfMatch(ifMatch), request));
   }
 
+  @Override
   @PostMapping("/{jobId}/reschedule")
   @PreAuthorize("hasAuthority('installation:manage')")
-  ResponseEntity<JobResponse> reschedule(
+  public ResponseEntity<JobResponse> reschedule(
       @PathVariable UUID jobId,
       @RequestHeader("If-Match") String ifMatch,
       @Valid @RequestBody RescheduleJobRequest request) {
-    return withEtag(
-        service.reschedule(
-            jobId, Etag.parseIfMatch(ifMatch), request.scheduledStart(), request.scheduledEnd()));
+    return withEtag(service.reschedule(jobId, Etag.parseIfMatch(ifMatch), request));
   }
 
+  @Override
   @PostMapping("/{jobId}/cancel")
   @PreAuthorize("hasAuthority('installation:manage')")
-  ResponseEntity<JobResponse> cancel(
+  public ResponseEntity<JobResponse> cancel(
       @PathVariable UUID jobId,
       @RequestHeader("If-Match") String ifMatch,
       @Valid @RequestBody CancelJobRequest request) {
-    return withEtag(service.cancel(jobId, Etag.parseIfMatch(ifMatch), request.reason()));
+    return withEtag(service.cancel(jobId, Etag.parseIfMatch(ifMatch), request));
   }
 
   private static ResponseEntity<JobResponse> withEtag(JobResponse job) {

@@ -1,6 +1,6 @@
 package com.prashant.field_service_platform.installation.service;
 
-import com.prashant.field_service_platform.installation.repository.EvidenceSlotStore;
+import com.prashant.field_service_platform.installation.repository.InstallationEvidenceRepository;
 import com.prashant.field_service_platform.shared.storage.FileStorage;
 import java.time.Clock;
 import java.time.Duration;
@@ -21,7 +21,7 @@ public class EvidenceCleanup {
 
   static final Duration UNCONFIRMED_LIFETIME = Duration.ofHours(24);
 
-  private final EvidenceSlotStore slots;
+  private final InstallationEvidenceRepository evidence;
   private final FileStorage storage;
   private final TransactionTemplate tx;
   private final Clock clock;
@@ -36,7 +36,7 @@ public class EvidenceCleanup {
     List<String> keys =
         Objects.requireNonNull(
             tx.execute(status ->
-                slots.deleteUnconfirmedBefore(clock.instant().minus(UNCONFIRMED_LIFETIME))));
+                evidence.deleteUnconfirmedBefore(clock.instant().minus(UNCONFIRMED_LIFETIME))));
     for (String key : keys) {
       try {
         storage.delete(key);

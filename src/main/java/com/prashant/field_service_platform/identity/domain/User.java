@@ -1,5 +1,6 @@
 package com.prashant.field_service_platform.identity.domain;
 
+import com.prashant.field_service_platform.identity.enums.UserStatus;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
@@ -11,13 +12,13 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.UUID;
 import lombok.AccessLevel;
+import lombok.Builder;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 import org.hibernate.annotations.UuidGenerator;
+import org.jspecify.annotations.Nullable;
 
-/**
- * A staff account that can log in. Users are created by the seed/admin tooling, not by this phase.
- */
+/** A staff account that can log in. Admins create and disable them; the dev seed adds some too. */
 @Entity
 @Table(name = "identity_user")
 @Getter
@@ -36,6 +37,8 @@ public class User {
   @Column(name = "full_name")
   private String fullName;
 
+  private @Nullable String phone;
+
   @Enumerated(EnumType.STRING)
   private UserStatus status;
 
@@ -52,6 +55,43 @@ public class User {
   private Instant updatedAt;
 
   @Version private long version;
+
+  @Builder(access = AccessLevel.PRIVATE)
+  private User(
+      String email, String passwordHash, String fullName, @Nullable String phone, Instant now) {
+    this.email = email;
+    this.passwordHash = passwordHash;
+    this.fullName = fullName;
+    this.phone = phone;
+    this.status = UserStatus.ACTIVE;
+    this.updatedAt = now;
+  }
+
+  /** A new active account; the password arrives already hashed. */
+  public static User create(
+      String email, String passwordHash, String fullName, @Nullable String phone, Instant now) {
+    return User.builder()
+        .email(email)
+        .passwordHash(passwordHash)
+        .fullName(fullName)
+        .phone(phone)
+        .now(now)
+        .build();
+  }
+
+  /** The person can no longer sign in; their history stays. */
+  public void disable(Instant now) {
+    status = UserStatus.DISABLED;
+    updatedAt = now;
+  }
+
+  /** Back to active, and any login lock is cleared so they can sign in straight away. */
+  public void enable(Instant now) {
+    status = UserStatus.ACTIVE;
+    failedLoginCount = 0;
+    lockedUntil = null;
+    updatedAt = now;
+  }
 
   public boolean isActive() {
     return status == UserStatus.ACTIVE;

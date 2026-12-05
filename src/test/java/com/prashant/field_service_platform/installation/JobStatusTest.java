@@ -4,7 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-import com.prashant.field_service_platform.installation.domain.JobStatus;
+import com.prashant.field_service_platform.installation.enums.JobStatus;
 import com.prashant.field_service_platform.shared.error.ConflictException;
 import java.util.Set;
 import java.util.stream.Stream;

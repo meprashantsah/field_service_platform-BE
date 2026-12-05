@@ -1,6 +1,6 @@
 package com.prashant.field_service_platform.identity.dto;
 
-import com.prashant.field_service_platform.branch.BranchView;
+import com.prashant.field_service_platform.branch.facade.BranchView;
 import com.prashant.field_service_platform.shared.security.CurrentUser;
 import java.util.Comparator;
 import java.util.List;
