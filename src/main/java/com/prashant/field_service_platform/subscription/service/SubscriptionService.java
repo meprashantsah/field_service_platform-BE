@@ -28,6 +28,7 @@ import java.util.function.Function;
 import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
 import org.jspecify.annotations.Nullable;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.jpa.domain.Specification;
@@ -74,21 +75,29 @@ public class SubscriptionService implements SubscriptionFacade {
           "PLAN_VERSION_NOT_AVAILABLE", "That plan version cannot be sold.");
     }
 
-    UUID id =
-        services.insertService(
-            customerId,
-            customer.branchId(),
-            address.id(),
-            plan.planId(),
-            plan.planVersionId(),
-            plan.price(),
-            plan.currency(),
-            plan.billingPeriod(),
-            plan.contractMonths(),
-            plan.installationRequired(),
-            plan.paymentRequired(),
-            plan.benefitsJson(),
-            CurrentUser.current().userId());
+    if (services.liveServiceExists(customerId, address.id(), plan.planId())) {
+      throw alreadyHasPlan();
+    }
+    UUID id;
+    try {
+      id =
+          services.insertService(
+              customerId,
+              customer.branchId(),
+              address.id(),
+              plan.planId(),
+              plan.planVersionId(),
+              plan.price(),
+              plan.currency(),
+              plan.billingPeriod(),
+              plan.contractMonths(),
+              plan.installationRequired(),
+              plan.paymentRequired(),
+              plan.benefitsJson(),
+              CurrentUser.current().userId());
+    } catch (DataIntegrityViolationException e) { // a concurrent sale of the same plan here
+      throw alreadyHasPlan();
+    }
     audit.record(
         AuditEntry.builder()
             .action("subscription.service.created")
@@ -146,6 +155,12 @@ public class SubscriptionService implements SubscriptionFacade {
   }
 
   // ---------------------------------------------------------------- helpers
+
+  private static ConflictException alreadyHasPlan() {
+    return new ConflictException(
+        "SERVICE_ALREADY_EXISTS",
+        "This customer already has this plan at this address (pending or active).");
+  }
 
   private CustomerService visible(UUID serviceId) {
     Specification<CustomerService> byId =

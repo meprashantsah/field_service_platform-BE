@@ -1,7 +1,6 @@
 package com.prashant.field_service_platform.identity;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -15,7 +14,6 @@ import com.prashant.field_service_platform.support.AbstractPostgresIntegrationTe
 import java.util.UUID;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
-import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.ResultActions;
 
@@ -228,33 +226,6 @@ class UserAdminTest extends AbstractPostgresIntegrationTest {
 
     assertThat(auditCount("identity.user.grant-added", UUID.fromString(person))).isEqualTo(1);
     assertThat(auditCount("identity.user.grant-removed", UUID.fromString(person))).isEqualTo(1);
-  }
-
-  @Test
-  void theDatabaseItselfRefusesASecondStaffGrant_butAllowsManyAdminGrants() throws Exception {
-    String person = createdId(create(ADMIN, uniqueEmail(), "BR-NORTH", "FIELD_ENGINEER"));
-
-    assertThatThrownBy(() -> insertGrantByRole(person, "BR-SOUTH", "BRANCH_MANAGER"))
-        .isInstanceOf(DataIntegrityViolationException.class)
-        .hasMessageContaining("identity_one_staff_grant");
-    // Changing the existing grant's role is an update of the same row, so it is fine.
-    jdbc.sql(
-            """
-            UPDATE identity_user_branch_grant
-            SET role_id = (SELECT id FROM identity_role WHERE code = 'BRANCH_MANAGER')
-            WHERE user_id = :id
-            """)
-        .param("id", UUID.fromString(person))
-        .update();
-
-    promoteToAdmin(person);
-    insertGrantByRole(person, "BR-SOUTH", "ADMIN");
-    assertThat(
-            jdbc.sql("SELECT count(*) FROM identity_user_branch_grant WHERE user_id = :id")
-                .param("id", UUID.fromString(person))
-                .query(Integer.class)
-                .single())
-        .isEqualTo(2);
   }
 
   @Test

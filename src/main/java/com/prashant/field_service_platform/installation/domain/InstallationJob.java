@@ -143,6 +143,13 @@ public class InstallationJob {
     return previous;
   }
 
+  /** The assigned engineer begins the visit. */
+  public void start(Instant now) {
+    status.requireMoveTo(JobStatus.IN_PROGRESS);
+    status = JobStatus.IN_PROGRESS;
+    updatedAt = now;
+  }
+
   public void reschedule(@Nullable Instant start, @Nullable Instant end, Instant now) {
     if (!status.isEditable()) {
       throw new ConflictException(

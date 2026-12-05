@@ -17,6 +17,7 @@ The contract between the field app and the backend for installation work when co
 | Upload evidence | For each photo: `POST /installation-jobs/{id}/evidence` (`clientFileId`, `kind`, `contentType`, `sizeBytes`) → signed URL → `PUT` the file to it with the returned headers → `POST …/evidence/{evidenceId}/uploaded` with the file's `sha256`. Safe to repeat (same `clientFileId` → same slot). Only confirmed files can be attached to a submission. |
 | Submit | `POST /installation-jobs/{id}/completions` (or the batch endpoint `POST /installation-completions/batch`, ≤ 50 items, always `207` with one result per item). Keep the draft until a definitive answer arrives. |
 | Retry | On timeout/5xx/network error: retry **the same body** with exponential backoff + jitter. Never regenerate `syncId`. |
+| Start (optional) | `POST /installation-jobs/{id}/start` moves `ASSIGNED` to `IN_PROGRESS` and bumps the version. **Online only, never queued:** a start made offline would change the version under the engineer's own queued completion and park it as `JOB_CHANGED`. The app shows the button only while connected and no completion is waiting, then stores the returned version. Completing does not require it. |
 | Queue order | Submit oldest first; one in-flight submission per job. |
 
 ## Server responses and what the app must do

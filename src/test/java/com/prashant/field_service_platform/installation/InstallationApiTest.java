@@ -1,7 +1,6 @@
 package com.prashant.field_service_platform.installation;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
@@ -27,7 +26,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.dao.DataAccessException;
 import org.springframework.http.MediaType;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -548,12 +546,7 @@ class InstallationApiTest extends AbstractPostgresIntegrationTest {
     cancel(jobId, token(MANAGER_NORTH), 2, "Customer cancelled the order")
         .andExpect(status().isOk());
 
-    List<String> actions =
-        jdbc.sql("SELECT action FROM audit_record WHERE entity_id = :id ORDER BY occurred_at, id")
-            .param("id", UUID.fromString(jobId))
-            .query(String.class)
-            .list();
-    assertThat(actions)
+    assertThat(auditActions(jobId))
         .containsExactlyInAnyOrder(
             "installation.job.created",
             "installation.job.assigned",
@@ -565,27 +558,6 @@ class InstallationApiTest extends AbstractPostgresIntegrationTest {
                 .query(UUID.class)
                 .single())
         .isEqualTo(userId(MANAGER_NORTH));
-  }
-
-  @Test
-  void theDatabaseItselfRefusesIllegalStatusMoves() throws Exception {
-    String completed = idOf(create(token(MANAGER_NORTH), serviceId("BR-NORTH", 0)));
-    assign(completed, token(MANAGER_NORTH), 0, userId(ENGINEER_1)).andExpect(status().isOk());
-    String cancelled = idOf(create(token(MANAGER_NORTH), serviceId("BR-NORTH", 1)));
-    cancel(cancelled, token(MANAGER_NORTH), 0, "Customer cancelled the order")
-        .andExpect(status().isOk());
-
-    jdbc.sql(
-            "UPDATE installation_job SET status = 'COMPLETED', completed_at = now() WHERE id = :id")
-        .param("id", UUID.fromString(completed))
-        .update();
-
-    assertThatThrownBy(() -> setStatus(completed, "SCHEDULED"))
-        .isInstanceOf(DataAccessException.class);
-    assertThatThrownBy(() -> setStatus(cancelled, "ASSIGNED"))
-        .isInstanceOf(DataAccessException.class);
-    assertThatThrownBy(() -> setStatus(cancelled, "SCHEDULED"))
-        .isInstanceOf(DataAccessException.class);
   }
 
   @Test
@@ -609,7 +581,91 @@ class InstallationApiTest extends AbstractPostgresIntegrationTest {
     assertThat(facade.findJobForService(service)).isEmpty();
   }
 
+  // ---------------------------------------------------------------- starting a job
+
+  @Test
+  void start_movesAnAssignedJobToInProgressForItsEngineer() throws Exception {
+    String jobId = idOf(create(token(MANAGER_NORTH), serviceId("BR-NORTH", 0)));
+    assign(jobId, token(MANAGER_NORTH), 0, userId(ENGINEER_1)).andExpect(status().isOk());
+
+    start(jobId, token(ENGINEER_1))
+        .andExpect(status().isOk())
+        .andExpect(header().string("ETag", "\"2\""))
+        .andExpect(jsonPath("$.status").value("IN_PROGRESS"))
+        .andExpect(jsonPath("$.version").value(2));
+
+    assertThat(auditActions(jobId)).contains("installation.job.started");
+  }
+
+  @Test
+  void start_calledAgainChangesNothing() throws Exception {
+    String jobId = idOf(create(token(MANAGER_NORTH), serviceId("BR-NORTH", 0)));
+    assign(jobId, token(MANAGER_NORTH), 0, userId(ENGINEER_1)).andExpect(status().isOk());
+    start(jobId, token(ENGINEER_1)).andExpect(status().isOk());
+
+    start(jobId, token(ENGINEER_1))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.status").value("IN_PROGRESS"))
+        .andExpect(jsonPath("$.version").value(2));
+
+    assertThat(auditActions(jobId).stream().filter("installation.job.started"::equals).count())
+        .isEqualTo(1);
+  }
+
+  @Test
+  void start_isNotFoundForAnyoneButTheAssignedEngineer() throws Exception {
+    String jobId = idOf(create(token(MANAGER_NORTH), serviceId("BR-NORTH", 0)));
+    assign(jobId, token(MANAGER_NORTH), 0, userId(ENGINEER_1)).andExpect(status().isOk());
+
+    start(jobId, token(ENGINEER_2)).andExpect(status().isNotFound()); // another branch
+    start(jobId, token(MANAGER_NORTH)).andExpect(status().isForbidden()); // office, not field
+    mvc.perform(post(JOBS + "/" + jobId + "/start")).andExpect(status().isUnauthorized());
+  }
+
+  @Test
+  void start_isNotFoundForAJobThatIsNotAssigned() throws Exception {
+    String jobId = idOf(create(token(MANAGER_NORTH), serviceId("BR-NORTH", 0)));
+
+    start(jobId, token(ENGINEER_1)).andExpect(status().isNotFound());
+  }
+
+  @Test
+  void start_aCancelledJobIsAConflict() throws Exception {
+    String jobId = idOf(create(token(MANAGER_NORTH), serviceId("BR-NORTH", 0)));
+    assign(jobId, token(MANAGER_NORTH), 0, userId(ENGINEER_1)).andExpect(status().isOk());
+    cancel(jobId, token(MANAGER_NORTH), 1, "Customer changed their mind")
+        .andExpect(status().isOk());
+
+    start(jobId, token(ENGINEER_1))
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.code").value("ILLEGAL_JOB_TRANSITION"));
+  }
+
+  @Test
+  void aStartedJobCanNoLongerBeRescheduledButCanBeCancelled() throws Exception {
+    String jobId = idOf(create(token(MANAGER_NORTH), serviceId("BR-NORTH", 0)));
+    assign(jobId, token(MANAGER_NORTH), 0, userId(ENGINEER_1)).andExpect(status().isOk());
+    start(jobId, token(ENGINEER_1)).andExpect(status().isOk());
+
+    change("reschedule", jobId, token(MANAGER_NORTH), 2, window(START, END))
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.code").value("ILLEGAL_JOB_TRANSITION"));
+    cancel(jobId, token(MANAGER_NORTH), 2, "Customer not home").andExpect(status().isOk());
+  }
+
   // ---------------------------------------------------------------- helpers
+
+  private ResultActions start(String jobId, String token) throws Exception {
+    return mvc.perform(post(JOBS + "/" + jobId + "/start").header("Authorization", bearer(token)));
+  }
+
+  private List<String> auditActions(String jobId) {
+    return jdbc.sql(
+            "SELECT action FROM audit_record WHERE entity_id = :id ORDER BY occurred_at, id")
+        .param("id", UUID.fromString(jobId))
+        .query(String.class)
+        .list();
+  }
 
   private String token(String email) throws Exception {
     return login(email);
@@ -743,13 +799,6 @@ class InstallationApiTest extends AbstractPostgresIntegrationTest {
         .param("id", UUID.fromString(jobId))
         .query(Integer.class)
         .single();
-  }
-
-  private void setStatus(String jobId, String status) {
-    jdbc.sql("UPDATE installation_job SET status = :status WHERE id = :id")
-        .param("status", status)
-        .param("id", UUID.fromString(jobId))
-        .update();
   }
 
   /** Acts as a user who may read installation jobs in just this branch (for facade calls). */

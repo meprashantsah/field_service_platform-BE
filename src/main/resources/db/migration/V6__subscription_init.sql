@@ -50,6 +50,11 @@ CREATE INDEX ix_service_customer        ON subscription_service (customer_id);
 CREATE INDEX ix_service_address         ON subscription_service (address_id);
 CREATE INDEX ix_service_plan_version    ON subscription_service (plan_version_id);
 CREATE INDEX ix_service_branch_status   ON subscription_service (branch_id, status, created_at DESC);
+-- One PENDING or ACTIVE service per customer, address and plan. A SUSPENDED or CANCELLED one does not
+-- count, so the plan can be sold again to the same person at the same address.
+CREATE UNIQUE INDEX uq_service_one_live_per_plan_address
+    ON subscription_service (customer_id, address_id, plan_id)
+    WHERE status IN ('PENDING', 'ACTIVE');
 
 -- Explicit, audited change of an existing service's terms (rule R6). Without a row here, terms cannot move.
 CREATE TABLE subscription_terms_change (

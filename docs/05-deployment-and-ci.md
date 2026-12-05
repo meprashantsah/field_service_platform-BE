@@ -23,6 +23,7 @@ Build stage `eclipse-temurin:25-jdk-alpine` runs `bootJar` (tests and lint run i
 | `JWT_SECRET` | signs login tokens (at least 32 characters, required) |
 | `SERVER_PORT` | host port of the app |
 | `DEV_SEED_ENABLED` | `true` loads demo branches, users and customers (local only) |
+| `DEV_SEED_EXTRA` | `true` also loads more plans, customers and jobs in every state (needs `DEV_SEED_ENABLED`) |
 | `STORAGE_ENDPOINT`, `STORAGE_PUBLIC_ENDPOINT`, `STORAGE_BUCKET`, `STORAGE_ACCESS_KEY`, `STORAGE_SECRET_KEY` | evidence storage; the public endpoint is what browsers use in signed links |
 
 Secrets are never committed; `.env` is git-ignored. In production they come from a secret manager and S3 works by changing the `STORAGE_*` values.

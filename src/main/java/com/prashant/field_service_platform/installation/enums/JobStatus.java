@@ -5,10 +5,7 @@ import java.util.EnumSet;
 import java.util.Map;
 import java.util.Set;
 
-/**
- * Job lifecycle with the legal moves in one table. ASSIGNED to ASSIGNED is a reassignment. The same
- * table is enforced by a trigger in the database (V10).
- */
+/** Job lifecycle with the legal moves in one table. ASSIGNED to ASSIGNED is a reassignment. */
 public enum JobStatus {
   SCHEDULED,
   ASSIGNED,

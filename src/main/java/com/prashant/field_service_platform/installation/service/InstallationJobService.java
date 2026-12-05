@@ -395,6 +395,28 @@ public class InstallationJobService implements InstallationFacade {
     return respond(job);
   }
 
+  /**
+   * The assigned engineer begins the visit. Anyone else sees 404. Starting a job that is already
+   * started changes nothing, so a retry is safe.
+   */
+  public JobResponse start(UUID jobId) {
+    CurrentUser user = CurrentUser.current();
+    InstallationJob job =
+        jobs.findOne(JobSpecs.byId(jobId).and(JobSpecs.workableBy(user)))
+            .orElseThrow(JobSpecs::notFound);
+    if (job.getStatus() == JobStatus.IN_PROGRESS) {
+      return mapper.toResponse(job);
+    }
+    String before = job.getStatus().name();
+    job.start(clock.instant());
+    jobs.saveAndFlush(job);
+    record(
+        "installation.job.started",
+        job,
+        Map.of("statusBefore", before, "statusAfter", job.getStatus().name()));
+    return mapper.toResponse(job);
+  }
+
   /** The job if the caller may manage its branch, and only if they saw its latest version. */
   private InstallationJob loadForChange(UUID jobId, long expectedVersion) {
     CurrentUser user = CurrentUser.current();

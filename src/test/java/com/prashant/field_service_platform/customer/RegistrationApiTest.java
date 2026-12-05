@@ -9,7 +9,12 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.jayway.jsonpath.JsonPath;
 import com.prashant.field_service_platform.support.AbstractPostgresIntegrationTest;
+import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.ThreadLocalRandom;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -238,6 +243,57 @@ class RegistrationApiTest extends AbstractPostgresIntegrationTest {
                 .single()
                 .toString())
         .isEqualTo(home);
+  }
+
+  @Test
+  void samePlanAtTheSameAddress_isRefusedWhilePendingOrActive_butAllowedAfterSuspendOrCancel()
+      throws Exception {
+    String token = bearer(login(NORTH_MANAGER));
+    String customerId = customerWithAddress(token, "Reg Test Twice");
+    String address = firstAddress(token, customerId);
+
+    String first = serviceId(sell(token, customerId, address, planId(), 1));
+    sell(token, customerId, address, planId(), 1)
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.code").value("SERVICE_ALREADY_EXISTS"));
+
+    // Suspended: the customer may buy it again.
+    jdbc.sql(
+            "UPDATE subscription_service SET status = 'SUSPENDED', activated_at = now() WHERE id = :id")
+        .param("id", UUID.fromString(first))
+        .update();
+    String second = serviceId(sell(token, customerId, address, planId(), 1));
+    sell(token, customerId, address, planId(), 1).andExpect(status().isConflict());
+
+    // Cancelled: also free again.
+    jdbc.sql(
+            "UPDATE subscription_service SET status = 'CANCELLED', cancelled_at = now() WHERE id = :id")
+        .param("id", UUID.fromString(second))
+        .update();
+    serviceId(sell(token, customerId, address, planId(), 1));
+    assertThat(
+            jdbc.sql("SELECT count(*) FROM subscription_service WHERE customer_id = :id")
+                .param("id", UUID.fromString(customerId))
+                .query(Integer.class)
+                .single())
+        .isEqualTo(3);
+  }
+
+  @Test
+  void twoSimultaneousSalesOfTheSamePlanHere_createOnlyOneService() throws Exception {
+    String token = bearer(login(NORTH_MANAGER));
+    String customerId = customerWithAddress(token, "Reg Test Race");
+    String address = firstAddress(token, customerId);
+    ExecutorService pool = Executors.newFixedThreadPool(2);
+    try {
+      Callable<Integer> sale =
+          () -> sell(token, customerId, address, planId(), 1).andReturn().getResponse().getStatus();
+      List<Future<Integer>> results = pool.invokeAll(List.of(sale, sale));
+      assertThat(List.of(results.get(0).get(), results.get(1).get()))
+          .containsExactlyInAnyOrder(201, 409);
+    } finally {
+      pool.shutdownNow();
+    }
   }
 
   @Test

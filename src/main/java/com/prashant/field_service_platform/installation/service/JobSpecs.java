@@ -47,6 +47,13 @@ final class JobSpecs {
     return inBranchesWith(user, READ).or(mine);
   }
 
+  /** The jobs this engineer may work on: assigned to them, in a branch where they may complete. */
+  static Specification<InstallationJob> workableBy(CurrentUser user) {
+    return BranchScopeSpecification.<InstallationJob>inBranches(user.branchesWith(COMPLETE))
+        .and(
+            (root, query, builder) -> builder.equal(root.get("assignedEngineerId"), user.userId()));
+  }
+
   static Specification<InstallationJob> hasStatus(@Nullable JobStatus status) {
     return (root, query, builder) ->
         status == null ? builder.conjunction() : builder.equal(root.get("status"), status);

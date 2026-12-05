@@ -29,7 +29,9 @@ interface ServiceApi {
           never alter this service. Each service is independent of the customer's other services. \
           The new service starts `PENDING`. `404` when the customer, address or plan is not found \
           (or not visible), or the address belongs to another customer; `409 \
-          PLAN_VERSION_NOT_AVAILABLE` when the plan version is not published.\
+          PLAN_VERSION_NOT_AVAILABLE` when the plan version is not published; `409 \
+          SERVICE_ALREADY_EXISTS` when the customer already has a pending or active service of the \
+          same plan (any version) at that address. A suspended or cancelled one does not block it.\
           """,
       requestBody =
           @io.swagger.v3.oas.annotations.parameters.RequestBody(
@@ -56,7 +58,9 @@ interface ServiceApi {
   @ApiResponse(responseCode = "404", description = ApiDocs.NOT_FOUND)
   @ApiResponse(
       responseCode = "409",
-      description = "The plan version is not published (`PLAN_VERSION_NOT_AVAILABLE`)")
+      description =
+          "The plan version is not published (`PLAN_VERSION_NOT_AVAILABLE`), or the customer"
+              + " already has this plan at this address (`SERVICE_ALREADY_EXISTS`)")
   ResponseEntity<ServiceResponse> create(UUID customerId, CreateServiceRequest request);
 
   @Operation(

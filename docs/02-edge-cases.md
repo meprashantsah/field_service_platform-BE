@@ -16,7 +16,7 @@ Everything marked *(verified)* was exercised against a real PostgreSQL 17 with t
 
 **Tests.** Edit address A → service B/address B unchanged; cancel service A → service B `ACTIVE`; snapshot on a job survives a later address edit; wrong-customer address rejected.
 
-**Cannot assume:** may two services share one address? (interim: yes); may a customer buy the same plan twice at one address? (interim: yes, no uniqueness); what happens to live services when an address is deactivated? (interim: deactivation is refused while non-cancelled services use it).
+**Cannot assume:** may two services share one address? (interim: yes); may a customer buy the same plan twice at one address? (decided: no while the first is pending or active; allowed again once it is suspended or cancelled); what happens to live services when an address is deactivated? (interim: deactivation is refused while non-cancelled services use it).
 
 ---
 

@@ -218,6 +218,26 @@ interface InstallationJobApi {
       RescheduleJobRequest request);
 
   @Operation(
+      operationId = "startInstallationJob",
+      summary = "The assigned engineer starts the visit (permission `installation:complete`)",
+      description =
+          """
+          Moves an ASSIGNED job to IN_PROGRESS and bumps the version. Only the engineer the job is \
+          assigned to can call it; anyone else gets `404`. Starting a job that is already \
+          IN_PROGRESS changes nothing, so a retry is safe. Online only: the app does not queue it, \
+          because a start made offline would change the version under the engineer's own \
+          completion. The new `ETag` is the job version.\
+          """)
+  @ApiResponse(responseCode = "200", description = "Started (or already started)")
+  @ApiResponse(responseCode = "401", description = ApiDocs.UNAUTHENTICATED)
+  @ApiResponse(responseCode = "403", description = ApiDocs.FORBIDDEN)
+  @ApiResponse(responseCode = "404", description = ApiDocs.NOT_FOUND)
+  @ApiResponse(
+      responseCode = "409",
+      description = "The job is not ASSIGNED (`ILLEGAL_JOB_TRANSITION`)")
+  ResponseEntity<JobResponse> start(UUID jobId);
+
+  @Operation(
       operationId = "cancelInstallationJob",
       summary = "Cancel a job that is not COMPLETED (permission `installation:manage`)",
       description =

@@ -38,9 +38,9 @@ Backend for a multi-branch company that sells subscription services (e.g. broadb
 | Field web app: offline queue, sync states, installable PWA; office panel with the review queue | **Built** in the [frontend](../frontend/README.md) (Vitest tests; the offline flow was tried live in a browser, not on a real phone) |
 | Customers and services | **Built and tested:** register a customer with an address, add more addresses, sell a plan at an address (terms copied from the plan version), search customers. Editing them and the service lifecycle are design only |
 | Plans: the list of plans for sale, and the admin creating plans and publishing new versions | **Built and tested** |
-| Activation gate and overrides, billing, payment callbacks, support, notifications, RabbitMQ | **Design only** (docs, diagrams, OpenAPI marked `x-implementation: design-only`, SQL schema) |
+| Activation gate and overrides, billing, payment callbacks, support, notifications, RabbitMQ | **Design only** (docs, diagrams, [planned API](docs/api/planned-apis.md), SQL schema) |
 
-All migrations `V1`–`V11` are applied, so the whole schema exists; tables of unbuilt modules are simply unused. `docs/api/openapi.yaml` is exported from the `*Api` interfaces and checked by a test.
+All migrations `V1`–`V9` are applied, so the whole schema exists; tables of unbuilt modules are simply unused. `docs/api/openapi.yaml` is exported from the `*Api` interfaces and checked by a test.
 
 ## Run it
 
@@ -61,7 +61,7 @@ The API is then on `http://localhost:<SERVER_PORT>` (8080 by default). Swagger U
 Evidence goes to an S3-compatible store. `STORAGE_PUBLIC_ENDPOINT` is the address the *browser* uses in signed upload links (default `http://localhost:9000`); `STORAGE_ENDPOINT` is the one the app uses. To use real S3, change the `STORAGE_*` values.
 
 ### Demo accounts
-Every account uses the password `Demo@1234` (local demo data only, loaded when `DEV_SEED_ENABLED=true`).
+Every account uses the password `Demo@1234` (local demo data only, loaded when `DEV_SEED_ENABLED=true`; `DEV_SEED_EXTRA=true` adds more plans, customers in every service state and jobs in every job state).
 
 | Account | Role | Branches |
 |---|---|---|
@@ -129,6 +129,6 @@ backend/
 ├── docs/                         design docs 01–07, demo.md, api/openapi.yaml, diagrams/ (+ exports/)
 └── src/
     ├── main/java/.../            modules: identity, branch, customer, catalog, subscription, installation, audit, devseed + shared kernel
-    ├── main/resources/db/migration/   Flyway migrations V1–V11
+    ├── main/resources/db/migration/   Flyway migrations V1–V9
     └── test/                     unit, API, architecture, migration, OpenAPI and query-plan tests
 ```

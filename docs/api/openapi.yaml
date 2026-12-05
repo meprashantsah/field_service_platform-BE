@@ -501,7 +501,9 @@ paths:
         \ of the customer's other services. The new service starts `PENDING`. `404`\
         \ when the customer, address or plan is not found (or not visible), or the\
         \ address belongs to another customer; `409 PLAN_VERSION_NOT_AVAILABLE` when\
-        \ the plan version is not published."
+        \ the plan version is not published; `409 SERVICE_ALREADY_EXISTS` when the\
+        \ customer already has a pending or active service of the same plan (any version)\
+        \ at that address. A suspended or cancelled one does not block it."
       operationId: createService
       parameters:
       - in: path
@@ -561,7 +563,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: "#/components/schemas/Problem"
-          description: The plan version is not published (`PLAN_VERSION_NOT_AVAILABLE`)
+          description: "The plan version is not published (`PLAN_VERSION_NOT_AVAILABLE`),\
+            \ or the customer already has this plan at this address (`SERVICE_ALREADY_EXISTS`)"
       summary: Subscribe the customer to a plan version at one address (permission
         `service:create`)
       tags:
@@ -1678,6 +1681,56 @@ paths:
                 $ref: "#/components/schemas/Problem"
           description: "Valid shape, but a business rule refuses it"
       summary: Change the visit window (permission `installation:manage`)
+      tags:
+      - Installation
+  /api/v1/installation-jobs/{jobId}/start:
+    post:
+      description: "Moves an ASSIGNED job to IN_PROGRESS and bumps the version. Only\
+        \ the engineer the job is assigned to can call it; anyone else gets `404`.\
+        \ Starting a job that is already IN_PROGRESS changes nothing, so a retry is\
+        \ safe. Online only: the app does not queue it, because a start made offline\
+        \ would change the version under the engineer's own completion. The new `ETag`\
+        \ is the job version."
+      operationId: startInstallationJob
+      parameters:
+      - in: path
+        name: jobId
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/JobResponse"
+          description: Started (or already started)
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Missing or invalid token
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: The caller lacks the permission for this operation
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "Not found, or outside the caller's branches"
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: The job is not ASSIGNED (`ILLEGAL_JOB_TRANSITION`)
+      summary: The assigned engineer starts the visit (permission `installation:complete`)
       tags:
       - Installation
   /api/v1/me:

@@ -131,6 +131,13 @@ class InstallationJobController implements InstallationJobApi {
     return withEtag(service.cancel(jobId, Etag.parseIfMatch(ifMatch), request));
   }
 
+  @Override
+  @PostMapping("/{jobId}/start")
+  @PreAuthorize("hasAuthority('installation:complete')")
+  public ResponseEntity<JobResponse> start(@PathVariable UUID jobId) {
+    return withEtag(service.start(jobId));
+  }
+
   private static ResponseEntity<JobResponse> withEtag(JobResponse job) {
     return ResponseEntity.ok().eTag(Etag.of(job.version())).body(job);
   }

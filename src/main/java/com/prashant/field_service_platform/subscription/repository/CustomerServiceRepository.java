@@ -13,6 +13,23 @@ public interface CustomerServiceRepository
     extends JpaRepository<CustomerService, UUID>, JpaSpecificationExecutor<CustomerService> {
 
   /**
+   * Is there already a pending or active service of this plan at this address (suspended ones do
+   * not count)?
+   */
+  @Query(
+      nativeQuery = true,
+      value =
+          """
+          SELECT EXISTS (SELECT 1 FROM subscription_service
+                         WHERE customer_id = :customer AND address_id = :address AND plan_id = :plan
+                           AND status IN ('PENDING', 'ACTIVE'))
+          """)
+  boolean liveServiceExists(
+      @Param("customer") UUID customerId,
+      @Param("address") UUID addressId,
+      @Param("plan") UUID planId);
+
+  /**
    * Inserts a PENDING service with the plan version's terms copied in. Plain SQL because the
    * service number comes from a sequence and the benefits go into a jsonb column.
    */
