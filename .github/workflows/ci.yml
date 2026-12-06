@@ -14,7 +14,7 @@ jobs:                     #lists the work this workflow does
         with:
           distribution: temurin
           java-version: 25
-      - uses: gradle/actions/setup-gradle@v4    # caches ~/.gradle - Caches Gradle files between runs
+      - uses: gradle/actions/setup-gradle@v6    # caches ~/.gradle - Caches Gradle files between runs
       - name: Lint (Spotless + Checkstyle)      #Fast lint, so style errors fail in seconds
         run: ./gradlew spotlessCheck checkstyleMain checkstyleTest
       - name: Build and test                      #Compile and run all tests with real Postgres
