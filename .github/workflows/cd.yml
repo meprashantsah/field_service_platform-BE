@@ -18,7 +18,7 @@ jobs:                           #lists the work this workflow does
       github.event.workflow_run.event == 'push'
     runs-on: ubuntu-latest                            #The job runs on a fresh Linux VM
     steps:                                            #the list of things it does, in order. Two kinds of steps appear here: i. uses: runs a ready-made action, ii. run: runs a shell command directly
-      - uses: actions/checkout@v4                     #downloads your repo onto the empty VM.
+      - uses: actions/checkout@v7                     #downloads your repo onto the empty VM.
         with:
           ref: ${{ github.event.workflow_run.head_sha }}                    # the exact commit CI tested(says which commit to download, head_sha is the exact commit CI tested.)
       - run: echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"   #builds the image name, in lowercase, and saves it in a variable called IMAGE that the later steps can use. registry names must be lowercase(${VAR,,} is Bash for convert to lowercase). GITHUB_REPOSITORY is a built-in variable, such as YourName/field-service.
