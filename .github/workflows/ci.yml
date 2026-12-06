@@ -9,7 +9,7 @@ jobs:                     #lists the work this workflow does
   build:                                        #Lint, compile, run all tests, build the Docker image and scan it. Answers "is this code good?"
     runs-on: ubuntu-latest                      # Docker is preinstalled: Testcontainers starts a real PostgreSQL
     steps:
-      - uses: actions/checkout@v4               #downloads your repo onto the empty VM.
+      - uses: actions/checkout@v7               #downloads your repo onto the empty VM.
       - uses: actions/setup-java@v4             #Installs JDK 25
         with:
           distribution: temurin
