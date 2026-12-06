@@ -21,7 +21,7 @@ jobs:                     #lists the work this workflow does
         run: ./gradlew build
       - name: Upload test reports                 #Saves build/reports even if tests fail
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: reports
           path: build/reports
