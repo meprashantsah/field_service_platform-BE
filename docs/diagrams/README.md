@@ -5,7 +5,8 @@ Editable **sources** live in this folder; **exports** (PNG and PDF) are in [`exp
 | Diagram | Source | Tool |
 |---|---|---|
 | High-level architecture | [`architecture.drawio`](architecture.drawio) | Draw.io |
-| Core ER diagram (key entities) | [`er-diagram-core.drawio`](er-diagram-core.drawio) | Draw.io |
+| Core ER diagram (key entities, as designed) | [`er-diagram-core.drawio`](er-diagram-core.drawio) | Draw.io |
+| Implemented ER diagram (the 20 tables the code uses) | [`er-diagram-implemented.drawio`](er-diagram-implemented.drawio) | Draw.io |
 | 01 End-to-end workflow (registration → activation) | [`01-workflow-end-to-end.mmd`](01-workflow-end-to-end.mmd) | Mermaid |
 | 02 Offline completion, delayed sync and conflict | [`02-seq-offline-completion-sync.mmd`](02-seq-offline-completion-sync.mmd) | Mermaid |
 | 03 Payment provider callback (duplicates / out of order) — design | [`03-seq-payment-callback.mmd`](03-seq-payment-callback.mmd) | Mermaid |

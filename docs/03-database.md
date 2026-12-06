@@ -2,7 +2,8 @@
 
 Covers assignment section 2 (ER diagram, SQL schema/migrations, duplicate and cross-branch prevention).
 
-- **Editable ER:** [`diagrams/er-diagram-core.drawio`](diagrams/er-diagram-core.drawio) (key entities). Exports: [PNG](diagrams/exports/er-diagram-core.png) / [PDF](diagrams/exports/er-diagram-core.pdf). All 25 tables are listed below.
+- **Editable ER (design):** [`diagrams/er-diagram-core.drawio`](diagrams/er-diagram-core.drawio) (key entities). Exports: [PNG](diagrams/exports/er-diagram-core.png) / [PDF](diagrams/exports/er-diagram-core.pdf). All 25 tables are listed below.
+- **Editable ER (implemented):** [`diagrams/er-diagram-implemented.drawio`](diagrams/er-diagram-implemented.drawio), the 20 tables the code actually uses (the 5 with status Design below are left out). Exports: [PNG](diagrams/exports/er-diagram-implemented.png) / [PDF](diagrams/exports/er-diagram-implemented.pdf).
 - **Migrations (Flyway):** one shared database, one folder `src/main/resources/db/migration/`, plain sequential versions `V<n>__<module>_<description>.sql`: `V1` shared, `V2` branch, `V3` identity, `V4` customer, `V5` catalog, `V6` subscription, `V7` installation, `V8` billing, `V9` audit. The order is the dependency order (later modules reference earlier tables). Each file only creates its own module's tables; the next migration is always highest number + 1. Nothing is deployed yet, so the schema was tidied in place (2026-12-05): the later patches were folded into their module's file and the two triggers that only repeated application rules were dropped (see "Other safeguards").
 - **Validation done:** `FlywayMigrationTest` applies all 9 migrations to an empty PostgreSQL database and checks that the 25 documented tables exist; the API tests exercise the constraints, composite FKs and partial unique indexes.
 
@@ -33,7 +34,7 @@ Covers assignment section 2 (ER diagram, SQL schema/migrations, duplicate and cr
 ### customer (`V4`)
 | Table | Purpose | Key columns / notes | Status |
 |---|---|---|---|
-| `customer_customer` | The people or companies who buy services. | human number `customer_number`, `branch_id` (owner branch), `type`, `full_name`, `email`, `phone`, unique `(branch_id, phone)` to stop duplicates, unique `(id, branch_id)` as the target of composite FKs | Seed + read |
+| `customer_customer` | The people or companies who buy services. | human number `customer_number`, `branch_id` (owner branch), `type`, `full_name`, `email`, `phone`, unique `(branch_id, phone)` to stop duplicates, unique `(id, branch_id)` as the target of composite FKs | Built (registered through the API) |
 | `customer_service_address` | The addresses where services are installed. A customer can have many, and changing one never affects the others (rule R1). | composite FK `(customer_id, branch_id)`, `label`, address fields, optional `latitude` / `longitude`, `access_notes`, `status` | Built (registered through the API) |
 
 ### catalog (`V5`)
