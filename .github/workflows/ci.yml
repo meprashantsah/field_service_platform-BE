@@ -1,37 +1,37 @@
 name: CI
 
-on:
+on:                       #says what starts this workflow
   push:
     branches: [main]
   pull_request:
 
-jobs:
-  build:
-    runs-on: ubuntu-latest   # Docker is preinstalled: Testcontainers starts a real PostgreSQL
+jobs:                     #lists the work this workflow does
+  build:                                        #Lint, compile, run all tests, build the Docker image and scan it. Answers "is this code good?"
+    runs-on: ubuntu-latest                      # Docker is preinstalled: Testcontainers starts a real PostgreSQL
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@v4               #downloads your repo onto the empty VM.
+      - uses: actions/setup-java@v4             #Installs JDK 25
         with:
           distribution: temurin
           java-version: 25
-      - uses: gradle/actions/setup-gradle@v4   # caches ~/.gradle
-      - name: Lint (Spotless + Checkstyle)
+      - uses: gradle/actions/setup-gradle@v4    # caches ~/.gradle - Caches Gradle files between runs
+      - name: Lint (Spotless + Checkstyle)      #Fast lint, so style errors fail in seconds
         run: ./gradlew spotlessCheck checkstyleMain checkstyleTest
-      - name: Build and test
+      - name: Build and test                      #Compile and run all tests with real Postgres
         run: ./gradlew build
-      - name: Upload test reports
+      - name: Upload test reports                 #Saves build/reports even if tests fail
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: reports
           path: build/reports
-      - name: Build Docker image
+      - name: Build Docker image                         #Proves the image builds
         run: docker build -t field-service-platform:ci .
-      - name: Scan the image (jars and OS packages) for fixable HIGH/CRITICAL vulnerabilities
+      - name: Scan the image (jars and OS packages) for fixable HIGH/CRITICAL vulnerabilities   #Scans the image for known vulnerabilities
         uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: field-service-platform:ci
           scanners: vuln
-          severity: HIGH,CRITICAL
-          ignore-unfixed: true
-          exit-code: '1'
+          severity: HIGH,CRITICAL                       #Ignore low-severity noise
+          ignore-unfixed: true                          #Ignore flaws with no available fix
+          exit-code: '1'                                #A finding(issue) fails the run. Without it Trivy only prints a report

@@ -1,0 +1,57 @@
+name: CD
+
+on:                             #says what starts this workflow
+  workflow_run:
+    workflows: [CI]             #start when another workflow [here CI] finishes
+    branches: [main]            #Only react if the CI run was on the main branch
+    types: [completed]          #Start when CI has finished, whatever the result.
+
+permissions:                    #Every workflow run gets an automatic token called GITHUB_TOKEN (it exactly what that token is allowed to do.)
+  contents: read                #Can read your repo's code, but not change it
+  packages: write               #Can push to GitHub Packages (GitHub's built-in service for storing such built artifacts), which includes the ghcr.io container registry
+
+jobs:                           #lists the work this workflow does
+  publish:                      #Builds the image from the tested commit and pushes it to ghcr.io. Answers "put the finished product somewhere the server can get it"
+    # Only real pushes that passed CI, not pull request runs. (completed means CI finished, and that includes failed runs. So on its own, this trigger would start CD even when CI is red. That's why the jobs below it need a guard:)
+    if: >
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push'
+    runs-on: ubuntu-latest                            #The job runs on a fresh Linux VM
+    steps:                                            #the list of things it does, in order. Two kinds of steps appear here: i. uses: runs a ready-made action, ii. run: runs a shell command directly
+      - uses: actions/checkout@v4                     #downloads your repo onto the empty VM.
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}                    # the exact commit CI tested(says which commit to download, head_sha is the exact commit CI tested.)
+      - run: echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"   #builds the image name, in lowercase, and saves it in a variable called IMAGE that the later steps can use. registry names must be lowercase(${VAR,,} is Bash for convert to lowercase). GITHUB_REPOSITORY is a built-in variable, such as YourName/field-service.
+      - uses: docker/login-action@v3                                        #run version 3 of Docker's official login action. so the next steps are allowed to push images to it.
+        with:
+          registry: ghcr.io                                                 # which registry to sign in to
+          username: ${{ github.actor }}                                     # the GitHub user tied to this run
+          password: ${{ secrets.GITHUB_TOKEN }}                             # the temporary token (needs packages: write)
+      - uses: docker/build-push-action@v6                                   #Run version 6 of Docker's build-and-push action
+        with:
+          context: .                                                        #The build context: the folder Docker may read files from.
+          push: true                                                        #After building, upload the image to the registry you logged in to.
+          tags: ${{ env.IMAGE }}:${{ github.event.workflow_run.head_sha }}  #The full image name and version to push
+
+  deploy:                       #Logs into your server, pulls the image and restarts the app, then checks the health endpoint. Answers "run it for real"
+    needs: publish
+    runs-on: ubuntu-latest
+    environment: production     # its secrets, and an optional manual approval
+    concurrency:
+      group: deploy-production  # never two deploys at once. group is a name for a queue. Only one job with this name runs at a time. If two merges happen quickly, the second waits.
+      cancel-in-progress: false
+    steps:
+      - uses: appleboy/ssh-action@v1    #A third-party action (not from GitHub or Docker) that opens an SSH connection to a server and runs commands there.
+        with:
+          host: ${{ secrets.DEPLOY_HOST }}        #host is the server's address.
+          username: ${{ secrets.DEPLOY_USER }}    #username is the Linux user to log in as.
+          key: ${{ secrets.DEPLOY_SSH_KEY }}      #key is the private SSH key. The matching public key is saved on the server in ~/.ssh/authorized_keys, so the server accepts the login without a password.
+          script: |                               #| is YAML for "keep these lines as written, one per line
+            cd /opt/field-service
+            export APP_TAG=${{ github.event.workflow_run.head_sha }}
+            docker compose pull app
+            docker compose up -d app
+      - name: Verify the deployment
+        run: >
+          curl --fail --retry 10 --retry-delay 6 --retry-connrefused
+          "${{ vars.APP_URL }}/actuator/health"
