@@ -22,7 +22,7 @@ jobs:                           #lists the work this workflow does
         with:
           ref: ${{ github.event.workflow_run.head_sha }}                    # the exact commit CI tested(says which commit to download, head_sha is the exact commit CI tested.)
       - run: echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"   #builds the image name, in lowercase, and saves it in a variable called IMAGE that the later steps can use. registry names must be lowercase(${VAR,,} is Bash for convert to lowercase). GITHUB_REPOSITORY is a built-in variable, such as YourName/field-service.
-      - uses: docker/login-action@v3                                        #run version 3 of Docker's official login action. so the next steps are allowed to push images to it.
+      - uses: docker/login-action@v4                                        #run version 3 of Docker's official login action. so the next steps are allowed to push images to it.
         with:
           registry: ghcr.io                                                 # which registry to sign in to
           username: ${{ github.actor }}                                     # the GitHub user tied to this run
